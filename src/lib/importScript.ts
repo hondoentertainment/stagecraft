@@ -72,33 +72,57 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
   const lines: string[] = []
   const corrections: TypeOverrides = {}
   const speakers = new Set<string>()
-  const shouts = new Set<string>()
   let dialogueIndent: number | null = null
   let cueIndent = 0
   let speaking = false
+  let lastDialogueCue: string | null = null
+  let parentheticalBeforeDialogue = false
 
-  for (const [i, { text, indent, italic, styleName }] of paragraphs.entries()) {
+  const isCharacterStyle = (p?: WordParagraph) => /^(?:character|character cue|speaker)$/i.test(p?.styleName ?? '')
+  const isDialogueStyle = (p?: WordParagraph) => /^(?:dialogue|speech)$/i.test(p?.styleName ?? '')
+  const looksLikeCue = (p?: WordParagraph) => Boolean(p && (isCharacterStyle(p) ||
+    (!isDialogueStyle(p) && isCueLine(p.text.trim()))))
+  const looksLikeSpeech = (p?: WordParagraph) => Boolean(p && (isDialogueStyle(p) ||
+    (!p.italic && !looksLikeCue(p) && !/^\(/.test(p.text.trim()))))
+  // Find the next nonblank paragraph in linear time, even in very spaced scripts.
+  const nextMeaningful: number[] = []
+  let nextIndex = -1
+  for (let i = paragraphs.length - 1; i >= 0; i--) {
+    nextMeaningful[i] = nextIndex
+    if (paragraphs[i].text.trim()) nextIndex = i
+  }
+
+  for (const [i, paragraph] of paragraphs.entries()) {
+    const { text, indent, italic } = paragraph
     const line = text.trim()
+    const next = paragraphs[nextMeaningful[i]]
+    const afterNext = next && paragraphs[nextMeaningful[nextMeaningful[i]]]
     if (!line) {
+      // Empty paragraphs after a cue or inside a shouted speech are spacing.
+      if (speaking && (dialogueIndent === null ||
+        (lastDialogueCue !== null && looksLikeSpeech(next)))) continue
       lines.push('')
-      // An empty paragraph right after a cue is only spacing.
-      if (dialogueIndent !== null) speaking = false
+      speaking = false
       continue
     }
     const bracketed = /^\(/.test(line)
-    // Capitals right under a cue, or set at the dialogue's own indent, are shouting.
-    const underCue = speaking && dialogueIndent === null
+    const characterStyle = isCharacterStyle(paragraph)
+    const dialogueStyle = isDialogueStyle(paragraph)
+    const cueAfterParenthetical = parentheticalBeforeDialogue &&
+      (speakers.has(line) || looksLikeSpeech(next) || looksLikeCue(next))
+    // A cue after a standalone parenthetical may be a new speaker.
+    const underCue = speaking && dialogueIndent === null && !cueAfterParenthetical
     const atDialogue = speaking && indent !== cueIndent && (dialogueIndent ?? indent) === indent
-    // Same-indent paragraphs have no geometric cue. Keep a contiguous capital
-    // line as speech if it has no following ordinary dialogue of its own.
-    // An explicit Word style wins; otherwise a name followed by ordinary speech
-    // still starts a new speaker, since the equally-indented case is ambiguous.
-    const next = paragraphs[i + 1]?.text.trim() ?? ''
-    const characterStyle = /^(?:character|character cue|speaker)$/i.test(styleName ?? '')
-    const dialogueStyle = /^(?:dialogue|speech)$/i.test(styleName ?? '')
+    // Same-indent uppercase text is ambiguous. A following ordinary line is
+    // evidence for a new speaker; only an immediately repeated shout wins.
+    // After ordinary dialogue, a candidate followed by an unknown uppercase
+    // line may introduce a speaker whose first line is itself a shout.
+    const startsWithShout = lastDialogueCue === null && looksLikeCue(next) &&
+      !speakers.has(next?.text.trim() ?? '') && !isCharacterStyle(next) &&
+      (!afterNext || looksLikeSpeech(afterNext))
     const sameIndentShout = speaking && dialogueIndent === indent && cueIndent === indent &&
       Boolean(lines[lines.length - 1]) && !speakers.has(line) &&
-      (shouts.has(line) || !next || isCueLine(next))
+      (lastDialogueCue === line || !next || (looksLikeCue(next) && !startsWithShout))
     if (characterStyle || (isCueLine(line) && !dialogueStyle && !underCue && !atDialogue && !sameIndentShout)) {
       if (lines.length && lines[lines.length - 1]) lines.push('')
       if (characterStyle) corrections[lines.length + 1] = 'character'
@@ -107,9 +131,12 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
       speaking = true
       dialogueIndent = null
       cueIndent = indent
+      lastDialogueCue = null
+      parentheticalBeforeDialogue = false
       continue
     }
     if (!speaking || bracketed) {
+      if (speaking && bracketed && dialogueIndent === null) parentheticalBeforeDialogue = true
       lines.push(...text.split('\n').map((l) => l.trim()))
       continue
     }
@@ -119,10 +146,9 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
       speaking = false
       continue
     }
-    if (dialogueIndent === null && !lines[lines.length - 1]) lines.pop()
     dialogueIndent ??= indent
     for (const part of text.split('\n').map((l) => l.trim())) {
-      if (isCueLine(part)) shouts.add(part)
+      if (part) lastDialogueCue = isCueLine(part) ? part : null
       if (isCueLine(part) || (dialogueStyle && part)) corrections[lines.length + 1] = 'dialogue'
       lines.push(part)
     }

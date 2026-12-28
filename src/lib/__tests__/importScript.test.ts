@@ -96,6 +96,41 @@ describe('Word import', () => {
     expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nSTOP\nListen.', 'Why?'])
   })
 
+  it('recognizes same-indent speakers with a spaced or shouted first line', () => {
+    for (const paragraphs of [
+      [p('BEN'), p('Hello.'), p('ANNA'), p(''), p('Why?')],
+      [p('BEN'), p('Hello.'), p('ANNA'), p('STOP'), p('Why?')],
+    ]) {
+      const result = wordParagraphsToScript(paragraphs)
+      const script = formatScript(result.text, undefined, result.typeOverrides)
+      expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+      expect(script.body.filter((e) => e.type === 'dialogue').at(-1)?.text).toContain('Why?')
+    }
+  })
+
+  it('does not remember a shout as a permanent non-speaker', () => {
+    const result = wordParagraphsToScript([p('BEN'), p('STOP'), p('Listen.'), p('STOP'), p('Why?')])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'STOP'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nListen.', 'Why?'])
+  })
+
+  it('keeps blank spacing before and after a shouted line inside a speech', () => {
+    const result = wordParagraphsToScript([p('BEN'), p(''), p(''), p('STOP'), p(''), p('Listen.'), p('ANNA'), p('Why?')])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nListen.', 'Why?'])
+  })
+
+  it('recognizes a new cue after a parenthetical and blank spacing', () => {
+    for (const gap of [[], [p('')]]) {
+      const result = wordParagraphsToScript([p('BEN'), p('(rising)'), ...gap, p('ANNA'), p('Why?')])
+      const script = formatScript(result.text, undefined, result.typeOverrides)
+      expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+      expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['Why?'])
+    }
+  })
+
   it('keeps inline directions on explicitly styled cues', () => {
     const result = wordParagraphsToScript([
       { ...p('Ben (rising)'), styleName: 'Character' }, p('Hello.'),
