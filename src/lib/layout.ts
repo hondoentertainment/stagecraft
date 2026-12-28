@@ -67,7 +67,7 @@ export function linesPerPage(settings: FormatSettings): number {
 }
 
 export function wrapText(text: string, maxChars: number): string[] {
-  const max = Math.max(8, maxChars)
+  const max = Math.max(1, Math.floor(maxChars))
   const lines: string[] = []
   let current = ''
   for (let word of text.split(/\s+/).filter(Boolean)) {
@@ -165,14 +165,16 @@ class Composer {
         x: left,
         right: theirs[i] ? { text: theirs[i], x: right } : undefined,
       }))
-      const head: LayoutLine = {
+      const leftNames = column(cue.text)
+      const rightNames = column(cue.dualCharacter)
+      const head = Array.from({ length: Math.max(leftNames.length, rightNames.length) }, (_, i): LayoutLine => ({
         kind: 'character',
-        text: cue.text,
+        text: leftNames[i] ?? '',
         x: left,
         bold: true,
-        right: { text: cue.dualCharacter, x: right, bold: true },
-      }
-      return { gap: 1, head: [head, ...spacer], body, unbreakable: true }
+        right: rightNames[i] ? { text: rightNames[i], x: right, bold: true } : undefined,
+      }))
+      return { gap: 1, head: [...head, ...spacer], body, unbreakable: true }
     }
 
     return {
@@ -392,6 +394,8 @@ export function layoutPages(input: {
       lines,
     })
   })
+  // An empty manuscript still occupies one physical sheet (PDF and print require it).
+  if (!pages.length) pages.push({ kind: 'script', number: settings.pageNumberStartsAt, lines: [] })
   return pages
 }
 

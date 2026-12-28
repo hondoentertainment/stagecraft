@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS } from '../../types/script'
 import { scriptToFdx } from '../fdxExport'
 import { formatScript } from '../formatter'
 import { wordParagraphsToText } from '../importScript'
-import { PAGE_WIDTH, charWidthInches, linesPerPage } from '../layout'
+import { PAGE_WIDTH, charWidthInches, dualColumns, linesPerPage, paginate, wrapText } from '../layout'
 import { parseScript } from '../parser'
 import { sanitizeSettings } from '../settings'
 
@@ -94,6 +94,32 @@ it('keeps text inside the right margin for any stored settings', () => {
   const edge = PAGE_WIDTH - settings.marginRight + 1e-6
   for (const line of script.pages.flatMap((page) => page.lines)) {
     if (line) expect(line.x + line.text.length * charWidthInches(settings)).toBeLessThanOrEqual(edge)
+  }
+})
+
+it('wraps lyrics and dual dialogue headings inside narrow columns', () => {
+  expect(wrapText('ABCDEFGH', 3)).toEqual(['ABC', 'DEF', 'GH'])
+  const settings = sanitizeSettings({ fontSize: 18, dialogueIndent: 5, marginLeft: 3, marginRight: 2 })
+  const cw = charWidthInches(settings)
+  const edge = PAGE_WIDTH - settings.marginRight + 1e-6
+  const lyric = formatScript('ACT ONE\n\n~INCOMPREHENSIBILITIES', settings)
+  const lyricLines = lyric.pages.flatMap((page) => page.lines).filter((line) => line?.kind === 'lyrics')
+  expect(lyricLines.map((line) => line?.text).join('')).toBe('INCOMPREHENSIBILITIES')
+  for (const line of lyricLines) {
+    if (line) expect(line.x + line.text.length * cw).toBeLessThanOrEqual(edge)
+  }
+  const { left, right, width } = dualColumns(settings)
+  const pages = paginate([
+    { type: 'character', text: 'BENJAMIN SMITH', lineNumber: 1, dualCharacter: 'ALEXANDRIA JONES', dualDialogue: 'Hello.' },
+    { type: 'dialogue', text: 'Hi.', lineNumber: 2 },
+  ], settings, [])
+  const names = pages.flat().filter((line) => line?.kind === 'character')
+  expect(names.map((line) => line?.text).join(' ')).toBe('BENJAMIN SMITH')
+  expect(names.map((line) => line?.right?.text ?? '').join(' ')).toBe('ALEXANDRIA JONES')
+  for (const line of names) {
+    if (!line) continue
+    expect(line.x + line.text.length * cw).toBeLessThanOrEqual(left + width + 1e-6)
+    if (line.right) expect(line.right.x + line.right.text.length * cw).toBeLessThanOrEqual(right + width + 1e-6)
   }
 })
 

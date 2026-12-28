@@ -44,7 +44,7 @@ export async function buildScriptPdf(script: FormattedScript): Promise<PdfResult
   if (titlePage.author) pdf.setAuthor(titlePage.author)
   pdf.setCreator('Stagecraft')
 
-  for (const page of pages.length ? pages : [{ lines: [], header: undefined }]) {
+  for (const page of pages) {
     const sheet = pdf.addPage([pt(PAGE_WIDTH), pt(PAGE_HEIGHT)])
     const draw = (run: TextRun, y: number, color = rgb(0, 0, 0)) => {
       if (!run.text) return

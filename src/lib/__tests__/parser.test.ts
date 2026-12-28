@@ -143,6 +143,20 @@ describe('type corrections', () => {
     ])
   })
 
+  it('does not learn a shout as a character after a manually marked mixed-case cue', () => {
+    const raw = 'ACT ONE\n\nMarcus\n\nSTOP\n\nLower your voice.'
+    expect(parse(raw, { 3: 'character' }).slice(1, 3)).toEqual([
+      ['character', 'MARCUS'], ['dialogue', 'STOP'],
+    ])
+  })
+
+  it('does not learn a shout as a character after a dual marker', () => {
+    const raw = 'ACT ONE\n\nANNA\n\n[DUAL: BEN]\n\nSTOP\n\nLower your voice.'
+    expect(parse(raw).slice(1, 3)).toEqual([
+      ['character', 'ANNA'], ['dialogue', 'STOP'],
+    ])
+  })
+
   it('follow their line when the script is edited above them', () => {
     expect(remapOverrides('a\nb\nc', 'a\nnew\nb\nc', { 1: 'act', 3: 'scene' })).toEqual({ 1: 'act', 4: 'scene' })
     expect(remapOverrides('a\nb\nc', 'b\nc', { 1: 'act', 3: 'scene' })).toEqual({ 2: 'scene' })

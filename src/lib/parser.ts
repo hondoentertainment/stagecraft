@@ -28,11 +28,12 @@ interface Cue {
   dual: boolean
 }
 
-function readCue(line: string): Cue | null {
+function readCue(line: string, allowMixedCase = false): Cue | null {
   const dual = /\^\s*$/.test(line)
   const text = line.replace(/\^\s*$/, '').trim().replace(/:$/, '')
   const parens = [...text.matchAll(/\(([^)]*)\)/g)].map((m) => m[1].trim())
-  const name = text.replace(/\s*\([^)]*\)/g, '').trim()
+  const rawName = text.replace(/\s*\([^)]*\)/g, '').trim()
+  const name = allowMixedCase ? rawName.toUpperCase() : rawName
 
   if (!CUE_NAME.test(name) || name.length > MAX_CUE_LENGTH) return null
   if (/[.,]$/.test(name) && !/\b(?:JR|SR|DR|MR|MRS|MS|ST|\p{Lu})\.$/u.test(name)) return null
@@ -126,16 +127,16 @@ function readInlineCue(line: string, colonNames: Set<string>): { cue: Cue; text:
  * directly below them somewhere, `repeated` stand on a line of their own more than once,
  * and `heard` have spoken elsewhere, where the line before was not itself a name.
  */
-function collectSpacedNames(lines: string[]) {
+function collectSpacedNames(lines: string[], overrides: TypeOverrides) {
   const named = new Set<string>()
   const repeated = new Set<string>()
   const heard = new Set<string>()
   const seen = new Set<string>()
   let inCastList = false
-  let previous = ''
+  let previous = -1
   lines.forEach((line, i) => {
     const before = previous
-    if (line) previous = line
+    if (line) previous = i
     if (CAST_HEADER_PATTERN.test(line)) {
       inCastList = true
       return
@@ -146,13 +147,24 @@ function collectSpacedNames(lines: string[]) {
       if (member) named.add(member.name)
       return
     }
-    if (lines[i - 1] || !isCueLine(line)) return
+    const forced = overrides[i + 1]
+    if (forced === 'character') {
+      named.add(baseName(readCue(line, true)?.name ?? line.toUpperCase()))
+      return
+    }
+    if (forced || lines[i - 1] || !isCueLine(line)) return
     const name = baseName(readCue(line)?.name ?? '')
     if (lines[i + 1]) named.add(name)
     else if (seen.has(name)) repeated.add(name)
     seen.add(name)
     const spoken = lines[i + 1] || lines[i + 2]
-    if (spoken && !isCueLine(before) && !isCueLine(spoken)) heard.add(name)
+    // A manually marked cue or a dual marker can also be the pending speaker.
+    // Do not let the shout underneath establish itself as a known name.
+    const beforeType = overrides[before + 1]
+    const beforeText = lines[before] ?? ''
+    const beforeCue = beforeType ? beforeType === 'character' :
+      isCueLine(beforeText) || DUAL_DIALOGUE_PATTERN.test(beforeText)
+    if (spoken && !beforeCue && !isCueLine(spoken)) heard.add(name)
   })
   return { named, repeated, heard }
 }
@@ -161,7 +173,7 @@ export function parseScript(raw: string, overrides: TypeOverrides = {}): ScriptE
   const lines = raw.replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim())
   const elements: ScriptElement[] = []
   const colonNames = collectColonNames(lines)
-  const { named, repeated, heard } = collectSpacedNames(lines)
+  const { named, repeated, heard } = collectSpacedNames(lines, overrides)
   const hasHeadings = lines.some((l) => readHeading(l) !== null)
 
   let speaking = false
@@ -241,6 +253,15 @@ export function parseScript(raw: string, overrides: TypeOverrides = {}): ScriptE
     if (forced && forced !== 'blank') {
       flushLyrics()
       const text = line.replace(/^~/, '')
+      if (forced === 'character') {
+        // A typed/overridden cue still has the usual modifiers, parentheticals,
+        // and dual markers. Fall back to the literal name for unusual long cues.
+        const cue = readCue(text, true)
+        if (cue) {
+          startCue(cue, lineNumber)
+          continue
+        }
+      }
       push(forced, forced === 'character' ? text.toUpperCase() : stripParens(text), lineNumber)
       speaking =
         forced === 'character' || (speaking && ['dialogue', 'parenthetical'].includes(forced))

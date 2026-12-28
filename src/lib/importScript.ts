@@ -1,4 +1,4 @@
-import type { TitlePageInfo } from '../types/script'
+import type { TitlePageInfo, TypeOverrides } from '../types/script'
 import { isCueLine } from './parser'
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024
@@ -9,6 +9,7 @@ export type SupportedExtension = (typeof SUPPORTED_EXTENSIONS)[number]
 interface ImportedText {
   text: string
   titlePage?: Partial<TitlePageInfo>
+  typeOverrides?: TypeOverrides
 }
 
 export interface ImportResult extends ImportedText {
@@ -56,6 +57,7 @@ export interface WordParagraph {
   text: string
   indent: number
   italic: boolean
+  styleName?: string
 }
 
 /**
@@ -63,53 +65,120 @@ export interface WordParagraph {
  * spacing rather than empty paragraphs, so indentation and italics mark where one ends.
  */
 export function wordParagraphsToText(paragraphs: WordParagraph[]): string {
+  return wordParagraphsToScript(paragraphs).text
+}
+
+export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedText {
   const lines: string[] = []
+  const corrections: TypeOverrides = {}
+  const speakers = new Set<string>()
   let dialogueIndent: number | null = null
   let cueIndent = 0
   let speaking = false
+  let lastDialogueCue: string | null = null
+  let parentheticalBeforeDialogue = false
+  let spacingAfterParenthetical = false
 
-  for (const { text, indent, italic } of paragraphs) {
+  const isCharacterStyle = (p?: WordParagraph) => /^(?:character|character cue|speaker)$/i.test(p?.styleName ?? '')
+  const isDialogueStyle = (p?: WordParagraph) => /^(?:dialogue|speech)$/i.test(p?.styleName ?? '')
+  const looksLikeCue = (p?: WordParagraph) => Boolean(p && (isCharacterStyle(p) ||
+    (!isDialogueStyle(p) && isCueLine(p.text.trim()))))
+  const looksLikeSpeech = (p?: WordParagraph) => Boolean(p && (isDialogueStyle(p) ||
+    (!p.italic && !looksLikeCue(p) && !/^\(/.test(p.text.trim()))))
+  // Find the next nonblank paragraph in linear time, even in very spaced scripts.
+  const nextMeaningful: number[] = []
+  let nextIndex = -1
+  for (let i = paragraphs.length - 1; i >= 0; i--) {
+    nextMeaningful[i] = nextIndex
+    if (paragraphs[i].text.trim()) nextIndex = i
+  }
+
+  for (const [i, paragraph] of paragraphs.entries()) {
+    const { text, indent, italic } = paragraph
     const line = text.trim()
+    const next = paragraphs[nextMeaningful[i]]
+    const afterNext = next && paragraphs[nextMeaningful[nextMeaningful[i]]]
     if (!line) {
+      // Empty paragraphs after a cue or inside a shouted speech are spacing.
+      if (speaking && (dialogueIndent === null ||
+        (lastDialogueCue !== null && looksLikeSpeech(next)))) {
+        if (parentheticalBeforeDialogue && dialogueIndent === null) spacingAfterParenthetical = true
+        continue
+      }
       lines.push('')
-      // An empty paragraph right after a cue is only spacing.
-      const previous = lines[lines.length - 2] ?? ''
-      if (!isCueLine(previous)) speaking = false
+      speaking = false
       continue
     }
     const bracketed = /^\(/.test(line)
-    // Capitals right under a cue, or set at the dialogue's own indent, are shouting.
-    const underCue = speaking && dialogueIndent === null && isCueLine(lines[lines.length - 1] ?? '')
+    const characterStyle = isCharacterStyle(paragraph)
+    const dialogueStyle = isDialogueStyle(paragraph)
+    // Without a separator or a known/styled name, capitals after a parenthetical
+    // are as likely to be the first shouted dialogue as a new character.
+    const cueAfterParenthetical = parentheticalBeforeDialogue &&
+      (speakers.has(line) || (spacingAfterParenthetical && looksLikeSpeech(next)))
+    // Prefer the existing speaker for ambiguous contiguous uppercase lines.
+    const underCue = speaking && dialogueIndent === null && !cueAfterParenthetical
     const atDialogue = speaking && indent !== cueIndent && (dialogueIndent ?? indent) === indent
-    if (isCueLine(line) && !underCue && !atDialogue) {
+    // Same-indent uppercase text is ambiguous. A following ordinary line is
+    // evidence for a new speaker; only an immediately repeated shout wins.
+    // After ordinary dialogue, a candidate followed by an unknown uppercase
+    // line may introduce a speaker whose first line is itself a shout.
+    const startsWithShout = lastDialogueCue === null && looksLikeCue(next) &&
+      !speakers.has(next?.text.trim() ?? '') && !isCharacterStyle(next) &&
+      (!afterNext || looksLikeSpeech(afterNext))
+    const sameIndentShout = speaking && dialogueIndent === indent && cueIndent === indent &&
+      Boolean(lines[lines.length - 1]) && !speakers.has(line) &&
+      (lastDialogueCue === line || !next || (looksLikeCue(next) && !startsWithShout))
+    if (characterStyle || (isCueLine(line) && !dialogueStyle && !underCue && !atDialogue && !sameIndentShout)) {
       if (lines.length && lines[lines.length - 1]) lines.push('')
+      if (characterStyle) corrections[lines.length + 1] = 'character'
       lines.push(line)
+      speakers.add(line)
       speaking = true
       dialogueIndent = null
       cueIndent = indent
+      lastDialogueCue = null
+      parentheticalBeforeDialogue = false
+      spacingAfterParenthetical = false
       continue
     }
     if (!speaking || bracketed) {
+      if (speaking && bracketed && dialogueIndent === null) {
+        parentheticalBeforeDialogue = true
+        spacingAfterParenthetical = false
+      }
       lines.push(...text.split('\n').map((l) => l.trim()))
       continue
     }
-    const isDirection = italic || (dialogueIndent !== null && indent !== dialogueIndent)
+    const isDirection = !dialogueStyle && (italic || (dialogueIndent !== null && indent !== dialogueIndent))
     if (isDirection) {
       lines.push('', italic ? `(${line})` : line, '')
       speaking = false
       continue
     }
-    if (dialogueIndent === null && !lines[lines.length - 1]) lines.pop()
     dialogueIndent ??= indent
-    lines.push(...text.split('\n').map((l) => l.trim()))
+    for (const part of text.split('\n').map((l) => l.trim())) {
+      if (part) lastDialogueCue = isCueLine(part) ? part : null
+      if (isCueLine(part) || (dialogueStyle && part)) corrections[lines.length + 1] = 'dialogue'
+      lines.push(part)
+    }
   }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  // Preserve correction line numbers while collapsing redundant empty paragraphs.
+  const normalized: string[] = []
+  const typeOverrides: TypeOverrides = {}
+  lines.forEach((line, i) => {
+    if (!line && (!normalized.length || !normalized[normalized.length - 1])) return
+    normalized.push(line)
+    if (corrections[i + 1]) typeOverrides[normalized.length] = corrections[i + 1]
+  })
+  return { text: normalized.join('\n').trimEnd(), typeOverrides }
 }
 
 interface WordNode {
   type: string
   value?: string
   isItalic?: boolean
+  styleName?: string
   indent?: { start?: string | null }
   children?: WordNode[]
 }
@@ -134,12 +203,13 @@ async function readDocxFile(file: File): Promise<ImportedText> {
       text: wordText(node),
       indent: Number(node.indent?.start ?? 0) || 0,
       italic: runs.length > 0 && runs.every((r) => r.isItalic),
+      styleName: node.styleName,
     })
     return node
   }
   const arrayBuffer = await file.arrayBuffer()
   await mammoth.convertToHtml({ arrayBuffer }, { transformDocument: visit })
-  return { text: wordParagraphsToText(paragraphs) }
+  return wordParagraphsToScript(paragraphs)
 }
 
 function fdxParagraphs(root: Element): Element[] {
@@ -156,6 +226,10 @@ function fdxText(paragraph: Element): string {
 }
 
 export function fdxToRaw(xml: string): string {
+  return readFdx(xml).text
+}
+
+function readFdx(xml: string): ImportedText {
   const doc = new DOMParser().parseFromString(xml, 'text/xml')
   const root = doc.documentElement
   if (doc.querySelector('parsererror') || root.tagName !== 'FinalDraft') {
@@ -167,17 +241,41 @@ export function fdxToRaw(xml: string): string {
   const bracket = (text: string) => (/^\(.*\)$/.test(text) ? text : `(${text})`)
 
   const titleContent = doc.querySelector('FinalDraft > TitlePage > Content')
-  const front = titleContent ? fdxParagraphs(titleContent).map(fdxText).filter(Boolean) : []
-  const bylineAt = front.findIndex((t) => /^(?:written |a play )?by\b/i.test(t))
-  if (bylineAt > 0) {
-    const inline = front[bylineAt].replace(/^(?:written |a play )?by:?\s*/i, '')
-    const author = inline || front[bylineAt + 1]
-    lines.push(front[0])
-    if (bylineAt === 2) lines.push(front[1])
-    if (author) lines.push(`By ${author}`)
+  const front = titleContent ? fdxParagraphs(titleContent).map((paragraph) => ({
+    text: fdxText(paragraph), alignment: paragraph.getAttribute('Alignment'),
+  })).filter((p) => p.text) : []
+  const bylineAt = front.findIndex((p) => /^(?:written |a play )?by\b/i.test(p.text))
+  const titlePage: Partial<TitlePageInfo> = {}
+  const typeOverrides: TypeOverrides = {}
+  if (front.length) {
+    titlePage.title = front[0].text
+    typeOverrides[1] = 'title'
+    lines.push(front[0].text)
+    // Legacy files with an unmarked second line and no byline remain ambiguous.
+    // An aligned title block makes the subtitle identifiable without guessing.
+    const subtitle = bylineAt === 2 || (bylineAt < 0 &&
+      front[0].alignment === 'Center' && front[1]?.alignment === 'Center')
+      ? front[1].text : ''
+    if (subtitle) {
+      titlePage.subtitle = subtitle
+      typeOverrides[lines.length + 1] = 'subtitle'
+      lines.push(subtitle)
+    }
+    if (bylineAt > 0) {
+      const inline = front[bylineAt].text.replace(/^(?:written |a play )?by:?\s*/i, '')
+      const author = inline || front[bylineAt + 1]?.text
+      if (author) {
+        titlePage.author = author
+        lines.push(`By ${author}`)
+      }
+    }
+    // Footer columns are explicit in Stagecraft's own exported title page.
+    const footer = front.slice(1)
+    const contact = footer.filter((p) => p.alignment === 'Right').map((p) => p.text).join('\n')
+    const copyright = footer.filter((p) => p.alignment === 'Left').map((p) => p.text).join('\n')
+    if (contact) titlePage.contact = contact
+    if (copyright) titlePage.copyright = copyright
     lines.push('')
-  } else if (front.length) {
-    lines.push(front[0], '')
   }
 
   const write = (paragraph: Element, dual: boolean): void => {
@@ -221,7 +319,7 @@ export function fdxToRaw(xml: string): string {
   const content = [...root.children].find((el) => el.tagName === 'Content')
   if (!content) throw new Error('Invalid FDX file')
   for (const paragraph of fdxParagraphs(content)) write(paragraph, false)
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  return { text: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim(), titlePage, typeOverrides }
 }
 
 export async function importScriptFile(file: File): Promise<ImportResult | ImportError> {
@@ -245,7 +343,7 @@ export async function importScriptFile(file: File): Promise<ImportResult | Impor
       ext === '.docx'
         ? await readDocxFile(file)
         : ext === '.fdx'
-          ? { text: fdxToRaw(await decodeText(file)) }
+          ? readFdx(await decodeText(file))
           : await readTextFile(file, ext)
 
     if (!imported.text.trim()) {
