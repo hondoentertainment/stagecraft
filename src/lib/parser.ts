@@ -28,11 +28,12 @@ interface Cue {
   dual: boolean
 }
 
-function readCue(line: string): Cue | null {
+function readCue(line: string, allowMixedCase = false): Cue | null {
   const dual = /\^\s*$/.test(line)
   const text = line.replace(/\^\s*$/, '').trim().replace(/:$/, '')
   const parens = [...text.matchAll(/\(([^)]*)\)/g)].map((m) => m[1].trim())
-  const name = text.replace(/\s*\([^)]*\)/g, '').trim()
+  const rawName = text.replace(/\s*\([^)]*\)/g, '').trim()
+  const name = allowMixedCase ? rawName.toUpperCase() : rawName
 
   if (!CUE_NAME.test(name) || name.length > MAX_CUE_LENGTH) return null
   if (/[.,]$/.test(name) && !/\b(?:JR|SR|DR|MR|MRS|MS|ST|\p{Lu})\.$/u.test(name)) return null
@@ -148,7 +149,7 @@ function collectSpacedNames(lines: string[], overrides: TypeOverrides) {
     }
     const forced = overrides[i + 1]
     if (forced === 'character') {
-      named.add(baseName(line.toUpperCase()))
+      named.add(baseName(readCue(line, true)?.name ?? line.toUpperCase()))
       return
     }
     if (forced || lines[i - 1] || !isCueLine(line)) return
@@ -252,6 +253,15 @@ export function parseScript(raw: string, overrides: TypeOverrides = {}): ScriptE
     if (forced && forced !== 'blank') {
       flushLyrics()
       const text = line.replace(/^~/, '')
+      if (forced === 'character') {
+        // A typed/overridden cue still has the usual modifiers, parentheticals,
+        // and dual markers. Fall back to the literal name for unusual long cues.
+        const cue = readCue(text, true)
+        if (cue) {
+          startCue(cue, lineNumber)
+          continue
+        }
+      }
       push(forced, forced === 'character' ? text.toUpperCase() : stripParens(text), lineNumber)
       speaking =
         forced === 'character' || (speaking && ['dialogue', 'parenthetical'].includes(forced))

@@ -96,6 +96,19 @@ describe('Word import', () => {
     expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nSTOP\nListen.', 'Why?'])
   })
 
+  it('keeps inline directions on explicitly styled cues', () => {
+    const result = wordParagraphsToScript([
+      { ...p('Ben (rising)'), styleName: 'Character' }, p('Hello.'),
+      { ...p('BEN (V.O.)'), styleName: 'Character' }, p('Again.'),
+    ])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN'])
+    expect(script.body.filter((e) => e.type !== 'blank').map((e) => [e.type, e.text])).toEqual([
+      ['character', 'BEN'], ['parenthetical', 'rising'], ['dialogue', 'Hello.'],
+      ['character', 'BEN (V.O.)'], ['dialogue', 'Again.'],
+    ])
+  })
+
   it('keeps an explicitly styled shout before ordinary dialogue at the same indent', () => {
     const result = wordParagraphsToScript([
       { ...p('Ben'), styleName: 'Character' }, p('STOP'), { ...p('WAIT'), styleName: 'Dialogue' }, p('Listen to me.'),
