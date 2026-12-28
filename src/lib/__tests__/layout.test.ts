@@ -72,6 +72,19 @@ describe('page layout', () => {
   })
 })
 
+describe('fractional lines per page', () => {
+  it('uses whole lines, so a title page footer still lays out', () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      showTitlePage: true,
+      linesPerPage: 40.5,
+      titlePage: { ...DEFAULT_SETTINGS.titlePage, contact: 'Agent', copyright: '2026' },
+    }
+    expect(linesPerPage(settings)).toBe(40)
+    expect(() => formatScript(SAMPLE_SCRIPT, settings)).not.toThrow()
+  })
+})
+
 describe('formatScript', () => {
   it('takes the title and author from the script until they are set by hand', () => {
     expect(formatScript(SAMPLE_SCRIPT).titlePage).toMatchObject({ title: 'THE LAST TRAIN', author: 'Jane Morrison' })

@@ -63,7 +63,7 @@ export function linesPerPage(settings: FormatSettings): number {
   const room =
     ((PAGE_HEIGHT - settings.marginTop - settings.marginBottom) * POINTS_PER_INCH) /
     settings.fontSize
-  return Math.max(10, Math.min(settings.linesPerPage, Math.floor(room + 1e-6)))
+  return Math.max(10, Math.floor(Math.min(settings.linesPerPage, room + 1e-6)))
 }
 
 export function wrapText(text: string, maxChars: number): string[] {
