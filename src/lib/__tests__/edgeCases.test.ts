@@ -41,6 +41,11 @@ describe('speeches with a blank line under the name', () => {
       'character: ANNA',
       'dialogue: Why?',
     ])
+    expect(outline('ACT ONE\n\nANNA\n\nHello.\n\nBEN\n\nANNA\n\nWell?').slice(3)).toEqual([
+      'character: BEN',
+      'character: ANNA',
+      'dialogue: Well?',
+    ])
     expect(outline('ACT ONE\n\nBEN (rising)\nSTOP\n\nANNA\nWhy?')).toContain('dialogue: STOP')
   })
 })
