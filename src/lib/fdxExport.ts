@@ -1,8 +1,8 @@
-import type { FormatSettings, ScriptElement } from '../types/script'
-import { DEFAULT_SETTINGS } from '../types/script'
-import { formatNumber } from './formatter'
-import { getScriptSections } from './formatter'
-import { downloadText, sanitizeFilename } from './export'
+import type { ScriptElement } from '../types/script'
+import { downloadText, exportFilename } from './export'
+import type { FormattedScript } from './formatter'
+import { headingLabel } from './layout'
+import { groupSpeeches, type Speech } from './speeches'
 
 function escapeXml(text: string): string {
   return text
@@ -16,26 +16,37 @@ function paragraph(type: string, text: string): string {
   return `    <Paragraph Type="${type}"><Text>${escapeXml(text)}</Text></Paragraph>`
 }
 
-function elementToFdx(el: ScriptElement, settings: FormatSettings): string[] {
+function dialogueLine(line: string): string {
+  return paragraph(/^\(.*\)$/.test(line) ? 'Parenthetical' : 'Dialogue', line)
+}
+
+function speechToFdx({ cue, parts }: Speech): string[] {
+  const own = [
+    paragraph('Character', cue.text.toUpperCase()),
+    ...parts.flatMap((part) =>
+      part.type === 'parenthetical'
+        ? [paragraph('Parenthetical', `(${part.text})`)]
+        : part.text.split('\n').map((line) => paragraph('Dialogue', line)),
+    ),
+  ]
+  if (!cue.dualCharacter) return own
+  return [
+    '    <Paragraph><DualDialogue>',
+    ...own,
+    paragraph('Character', cue.dualCharacter),
+    ...(cue.dualDialogue ?? '').split('\n').filter(Boolean).map(dialogueLine),
+    '    </DualDialogue></Paragraph>',
+  ]
+}
+
+function elementToFdx(el: ScriptElement, script: FormattedScript): string[] {
   switch (el.type) {
     case 'act':
-      return [
-        paragraph(
-          'Scene Heading',
-          `ACT ${formatNumber(el.text, settings.actSceneStyle)}`,
-        ),
-      ]
     case 'scene':
-      return [
-        paragraph(
-          'Scene Heading',
-          `SCENE ${formatNumber(el.text, settings.actSceneStyle)}`,
-        ),
-      ]
+      return [paragraph('Scene Heading', headingLabel(el.type, el.text, script.settings))]
     case 'setting':
+    case 'stage_direction':
       return [paragraph('Action', el.text)]
-    case 'character':
-      return [paragraph('Character', el.text.toUpperCase())]
     case 'parenthetical':
       return [paragraph('Parenthetical', `(${el.text})`)]
     case 'dialogue':
@@ -44,8 +55,6 @@ function elementToFdx(el: ScriptElement, settings: FormatSettings): string[] {
       return el.text.split('\n').map((line) => paragraph('Lyrics', line))
     case 'song_heading':
       return [paragraph('Action', `SONG: "${el.text}"`)]
-    case 'stage_direction':
-      return [paragraph('Action', el.text)]
     case 'transition':
       return [paragraph('Transition', el.text.toUpperCase())]
     default:
@@ -53,29 +62,25 @@ function elementToFdx(el: ScriptElement, settings: FormatSettings): string[] {
   }
 }
 
-export function scriptToFdx(
-  raw: string,
-  settings: FormatSettings = DEFAULT_SETTINGS,
-): string {
-  const { mergedSettings, bodyElements } = getScriptSections(raw, settings)
-
-  const paragraphs = bodyElements.flatMap((el) =>
-    elementToFdx(el, mergedSettings),
+export function scriptToFdx(script: FormattedScript): string {
+  const paragraphs = groupSpeeches(script.body).flatMap((block) =>
+    block.kind === 'speech' ? speechToFdx(block) : elementToFdx(block.element, script),
   )
+  const { title, author } = script.titlePage
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<FinalDraft DocumentType="Script" Template="Screenplay" Version="1">
+<FinalDraft DocumentType="Script" Template="No" Version="1">
   <Content>
 ${paragraphs.join('\n')}
   </Content>
+  <TitlePage>
+    <Content>
+${[title, author && `by ${author}`].filter(Boolean).map((t) => paragraph('General', t)).join('\n')}
+    </Content>
+  </TitlePage>
 </FinalDraft>`
 }
 
-export function downloadFdx(
-  raw: string,
-  settings: FormatSettings = DEFAULT_SETTINGS,
-): void {
-  const content = scriptToFdx(raw, settings)
-  const name = sanitizeFilename(settings.titlePage.title || 'play-script')
-  downloadText(content, `${name}.fdx`)
+export function downloadFdx(script: FormattedScript): void {
+  downloadText(scriptToFdx(script), `${exportFilename(script)}.fdx`)
 }

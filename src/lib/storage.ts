@@ -1,128 +1,114 @@
-import type {
-  CastMetadata,
-  FormatSettings,
-  ScriptProject,
-  TypeOverrides,
-} from '../types/script'
-import { DEFAULT_SETTINGS } from '../types/script'
+import type { ScriptProject, ScriptState } from '../types/script'
+import { sanitizeScriptState } from './settings'
 
 const DRAFT_KEY = 'stagecraft-draft'
 const PROJECTS_KEY = 'stagecraft-projects'
 const ACTIVE_PROJECT_KEY = 'stagecraft-active-project'
 const ONBOARDED_KEY = 'stagecraft-onboarded'
 
-export interface DraftState {
-  rawScript: string
-  settings: FormatSettings
-  typeOverrides: TypeOverrides
-  castMetadata: CastMetadata
-  savedAt: number
-}
-
-export function saveDraft(
-  rawScript: string,
-  settings: FormatSettings,
-  typeOverrides: TypeOverrides,
-  castMetadata: CastMetadata = {},
-): void {
-  const draft: DraftState = {
-    rawScript,
-    settings,
-    typeOverrides,
-    castMetadata,
-    savedAt: Date.now(),
-  }
+function read(key: string): string | null {
   try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
-  } catch {
-    // storage full or unavailable
-  }
-}
-
-export function loadDraft(): DraftState | null {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY)
-    if (!raw) return null
-    const draft = JSON.parse(raw) as DraftState
-    return {
-      ...draft,
-      settings: { ...DEFAULT_SETTINGS, ...draft.settings },
-      typeOverrides: draft.typeOverrides ?? {},
-      castMetadata: draft.castMetadata ?? {},
-    }
+    return localStorage.getItem(key)
   } catch {
     return null
   }
 }
 
-export function clearDraft(): void {
-  localStorage.removeItem(DRAFT_KEY)
+/** False when the browser refuses, for example because storage is full. */
+function write(key: string, value: string | null): boolean {
+  try {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function parse(text: string | null): unknown {
+  try {
+    return text ? JSON.parse(text) : null
+  } catch {
+    return null
+  }
+}
+
+export function saveDraft(state: ScriptState): boolean {
+  return write(DRAFT_KEY, JSON.stringify({ ...state, savedAt: Date.now() }))
+}
+
+export function loadDraft(): ScriptState | null {
+  return sanitizeScriptState(parse(read(DRAFT_KEY)))
 }
 
 export function hasCompletedOnboarding(): boolean {
-  return localStorage.getItem(ONBOARDED_KEY) === '1'
+  return read(ONBOARDED_KEY) === '1'
 }
 
 export function markOnboardingComplete(): void {
-  localStorage.setItem(ONBOARDED_KEY, '1')
+  write(ONBOARDED_KEY, '1')
+}
+
+function toProject(input: unknown): ScriptProject | null {
+  const state = sanitizeScriptState(input)
+  if (!state) return null
+  const { id, name, updatedAt } = input as Partial<ScriptProject>
+  return {
+    ...state,
+    id: typeof id === 'string' ? id : crypto.randomUUID(),
+    name: typeof name === 'string' ? name : 'Untitled Play',
+    updatedAt: typeof updatedAt === 'number' ? updatedAt : Date.now(),
+  }
 }
 
 export function listProjects(): ScriptProject[] {
-  try {
-    const raw = localStorage.getItem(PROJECTS_KEY)
-    if (!raw) return []
-    return (JSON.parse(raw) as ScriptProject[]).map((p) => ({
-      ...p,
-      castMetadata: p.castMetadata ?? {},
-    }))
-  } catch {
-    return []
-  }
+  const stored = parse(read(PROJECTS_KEY))
+  if (!Array.isArray(stored)) return []
+  return stored
+    .map(toProject)
+    .filter((p): p is ScriptProject => p !== null)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-export function saveProject(project: ScriptProject): void {
-  const projects = listProjects()
-  const idx = projects.findIndex((p) => p.id === project.id)
-  const updated = { ...project, updatedAt: Date.now() }
-  if (idx >= 0) {
-    projects[idx] = updated
-  } else {
-    projects.unshift(updated)
-  }
-  localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects.slice(0, 50)))
+export function saveProject(project: ScriptProject): boolean {
+  const others = listProjects().filter((p) => p.id !== project.id)
+  return write(PROJECTS_KEY, JSON.stringify([{ ...project, updatedAt: Date.now() }, ...others]))
 }
 
 export function deleteProject(id: string): void {
-  const projects = listProjects().filter((p) => p.id !== id)
-  localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects))
+  write(PROJECTS_KEY, JSON.stringify(listProjects().filter((p) => p.id !== id)))
+  if (getActiveProjectId() === id) setActiveProjectId(null)
 }
 
 export function getActiveProjectId(): string | null {
-  return localStorage.getItem(ACTIVE_PROJECT_KEY)
+  return read(ACTIVE_PROJECT_KEY)
 }
 
 export function setActiveProjectId(id: string | null): void {
-  if (id) {
-    localStorage.setItem(ACTIVE_PROJECT_KEY, id)
-  } else {
-    localStorage.removeItem(ACTIVE_PROJECT_KEY)
-  }
+  write(ACTIVE_PROJECT_KEY, id)
 }
 
-export function createProject(
-  name: string,
-  rawScript: string,
-  settings: FormatSettings,
-  typeOverrides: TypeOverrides = {},
-  castMetadata: CastMetadata = {},
-): ScriptProject {
-  return {
-    id: crypto.randomUUID(),
-    name,
-    rawScript,
-    settings,
-    typeOverrides,
-    castMetadata,
-    updatedAt: Date.now(),
+export function createProject(name: string, state: ScriptState): ScriptProject {
+  return { ...state, id: crypto.randomUUID(), name, updatedAt: Date.now() }
+}
+
+/** All saved projects as one file, since they otherwise live only in this browser. */
+export function exportBackup(): string {
+  return JSON.stringify({ app: 'stagecraft', version: 1, projects: listProjects() }, null, 2)
+}
+
+/** Adds projects from a backup file. A project already here is kept if it is newer. */
+export function importBackup(text: string): number | null {
+  const data = parse(text) as { app?: unknown; projects?: unknown } | null
+  if (data?.app !== 'stagecraft' || !Array.isArray(data.projects)) return null
+  const merged = new Map(listProjects().map((p) => [p.id, p]))
+  let added = 0
+  for (const project of data.projects.map(toProject)) {
+    if (!project) continue
+    const existing = merged.get(project.id)
+    if (existing && existing.updatedAt >= project.updatedAt) continue
+    merged.set(project.id, project)
+    added++
   }
+  return write(PROJECTS_KEY, JSON.stringify([...merged.values()])) ? added : null
 }

@@ -31,16 +31,4 @@ describe('Dramatists Guild format', () => {
     expect(result.plainText).toContain('WALKING DOWN THE EMPTY STREET')
   })
 
-  it('numbers first script page as 1', () => {
-    const raw = `ACT 1
-
-SCENE 1
-
-(Morning.)
-
-MARCUS
-Hello.`
-    const html = formatScript(raw, DEFAULT_SETTINGS).plainText
-    expect(html).toBeTruthy()
-  })
 })

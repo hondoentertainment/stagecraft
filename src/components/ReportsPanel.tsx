@@ -1,23 +1,19 @@
 import { useMemo, useState } from 'react'
-import type { FormatSettings } from '../types/script'
-import { formatScript } from '../lib/formatter'
+import type { FormattedScript } from '../lib/formatter'
 import {
   formatCharacterListReport,
   formatSceneBreakdownReport,
   generateScriptReport,
+  sceneLabel,
 } from '../lib/reports'
 import { copyToClipboard } from '../lib/export'
 
 interface ReportsPanelProps {
-  rawScript: string
-  settings: FormatSettings
+  script: FormattedScript
 }
 
-export function ReportsPanel({ rawScript, settings }: ReportsPanelProps) {
-  const report = useMemo(() => {
-    const formatted = formatScript(rawScript, settings)
-    return generateScriptReport(formatted.elements, settings)
-  }, [rawScript, settings])
+export function ReportsPanel({ script }: ReportsPanelProps) {
+  const report = useMemo(() => generateScriptReport(script), [script])
 
   const castText = useMemo(
     () => formatCharacterListReport(report),
@@ -76,9 +72,7 @@ export function ReportsPanel({ rawScript, settings }: ReportsPanelProps) {
               className="rounded-md bg-zinc-900/60 px-3 py-2"
             >
               <p className="font-medium text-zinc-300">
-                {[scene.act && `Act ${scene.act}`, scene.scene && `Scene ${scene.scene}`]
-                  .filter(Boolean)
-                  .join(' — ') || `Section at line ${scene.lineNumber}`}
+                {sceneLabel(scene)}
               </p>
               {scene.setting && (
                 <p className="mt-0.5 text-zinc-500">{scene.setting}</p>

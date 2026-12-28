@@ -1,37 +1,41 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CastMetadata, FormatSettings, TypeOverrides } from '../types/script'
+import type { ScriptState } from '../types/script'
 import { saveDraft } from '../lib/storage'
 
-export type AutosaveStatus = 'idle' | 'pending' | 'saved'
+export type AutosaveStatus = 'idle' | 'pending' | 'saved' | 'failed'
 
-export function useAutosave(
-  rawScript: string,
-  settings: FormatSettings,
-  typeOverrides: TypeOverrides,
-  castMetadata: CastMetadata,
-  debounceMs = 1500,
-): AutosaveStatus {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const flashRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+export function useAutosave(state: ScriptState, debounceMs = 800): AutosaveStatus {
   const [status, setStatus] = useState<AutosaveStatus>('idle')
+  const unsaved = useRef<ScriptState | null>(null)
+  const loaded = useRef<ScriptState | null>(state)
 
   useEffect(() => {
-    if (timerRef.current) clearTimeout(timerRef.current)
-    if (flashRef.current) clearTimeout(flashRef.current)
-
-    const pendingTimer = window.setTimeout(() => setStatus('pending'), 0)
-
-    timerRef.current = setTimeout(() => {
-      saveDraft(rawScript, settings, typeOverrides, castMetadata)
-      setStatus('saved')
-      flashRef.current = setTimeout(() => setStatus('idle'), 2000)
+    if (state === loaded.current) return
+    loaded.current = null
+    unsaved.current = state
+    const pending = setTimeout(() => setStatus('pending'), 0)
+    const save = setTimeout(() => {
+      unsaved.current = null
+      setStatus(saveDraft(state) ? 'saved' : 'failed')
     }, debounceMs)
-
     return () => {
-      clearTimeout(pendingTimer)
-      if (timerRef.current) clearTimeout(timerRef.current)
+      clearTimeout(pending)
+      clearTimeout(save)
     }
-  }, [rawScript, settings, typeOverrides, castMetadata, debounceMs])
+  }, [state, debounceMs])
+
+  // Closing the tab must not lose the last moment of typing.
+  useEffect(() => {
+    const flush = () => {
+      if (unsaved.current && saveDraft(unsaved.current)) unsaved.current = null
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', flush)
+    }
+  }, [])
 
   return status
 }

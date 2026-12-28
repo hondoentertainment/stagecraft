@@ -1,67 +1,65 @@
-import type { FormatSettings, ScriptElement } from '../types/script'
-import { DEFAULT_SETTINGS } from '../types/script'
-import { formatNumber } from './formatter'
-import { getScriptSections } from './formatter'
-import { downloadText, sanitizeFilename } from './export'
+import type { ScriptElement } from '../types/script'
+import { downloadText, exportFilename } from './export'
+import type { FormattedScript } from './formatter'
+import { headingLabel } from './layout'
+import { groupSpeeches, type Speech } from './speeches'
 
-function elementToFountain(el: ScriptElement, settings: FormatSettings): string[] {
+/** `@` forces a cue that Fountain would otherwise not recognize, such as one with no letters A-Z first. */
+function cueLine(name: string): string {
+  return /^[A-Z]/.test(name) ? name : `@${name}`
+}
+
+function speechToFountain({ cue, parts }: Speech): string[] {
+  const lines = [
+    cueLine(cue.text.toUpperCase()),
+    ...parts.flatMap((p) => (p.type === 'parenthetical' ? [`(${p.text})`] : p.text.split('\n'))),
+  ]
+  if (cue.dualCharacter) {
+    lines.push('', `${cueLine(cue.dualCharacter)} ^`, ...(cue.dualDialogue ?? '').split('\n').filter(Boolean))
+  }
+  return lines
+}
+
+/** `!` stops Fountain from reading an all-caps direction as a character. */
+function actionLine(text: string): string {
+  return text === text.toUpperCase() || /^[.>~#=@!]/.test(text) ? `!${text}` : text
+}
+
+function elementToFountain(el: ScriptElement, script: FormattedScript): string[] {
   switch (el.type) {
     case 'act':
-      return [`# ACT ${formatNumber(el.text, settings.actSceneStyle)}`, '']
+      return [`# ${headingLabel('act', el.text, script.settings)}`]
     case 'scene':
-      return [`# SCENE ${formatNumber(el.text, settings.actSceneStyle)}`, '']
-    case 'setting':
-      return [el.text, '']
-    case 'character': {
-      const lines = [el.text.toUpperCase()]
-      if (el.dualCharacter) lines.push(`${el.dualCharacter.toUpperCase()}^`)
-      return lines
-    }
-    case 'parenthetical':
-      return [`(${el.text})`]
-    case 'dialogue': {
-      const lines = el.text.split('\n')
-      if (el.dualDialogue) lines.push(el.dualDialogue)
-      return lines
-    }
+      return [`## ${headingLabel('scene', el.text, script.settings)}`]
     case 'lyrics':
       return el.text.split('\n').map((l) => `~${l}`)
     case 'song_heading':
-      return [`SONG: "${el.text}"`, '']
-    case 'stage_direction':
-      return [el.text, '']
+      return [`!SONG: "${el.text}"`]
     case 'transition':
-      return ['', `> ${el.text.toUpperCase()}`, '']
+      return [`> ${el.text.toUpperCase()}`]
+    case 'parenthetical':
+      return [`(${el.text})`]
     default:
-      return []
+      return [actionLine(el.text)]
   }
 }
 
-export function scriptToFountain(
-  raw: string,
-  settings: FormatSettings = DEFAULT_SETTINGS,
-): string {
-  const { mergedSettings, bodyElements } = getScriptSections(raw, settings)
-  const lines: string[] = []
+export function scriptToFountain(script: FormattedScript): string {
+  const { title, subtitle, author, copyright, contact } = script.titlePage
+  const header = [
+    `Title: ${title}`,
+    subtitle && `Source: ${subtitle}`,
+    author && `Author: ${author}`,
+    copyright && `Copyright: ${copyright}`,
+    contact && `Contact:\n${contact.split('\n').map((l) => `    ${l}`).join('\n')}`,
+  ].filter(Boolean)
 
-  lines.push(`Title: ${mergedSettings.titlePage.title}`)
-  if (mergedSettings.titlePage.author) {
-    lines.push(`Author: ${mergedSettings.titlePage.author}`)
-  }
-  lines.push('')
-
-  for (const el of bodyElements) {
-    lines.push(...elementToFountain(el, mergedSettings))
-  }
-
-  return lines.join('\n')
+  const blocks = groupSpeeches(script.body).map((block) =>
+    (block.kind === 'speech' ? speechToFountain(block) : elementToFountain(block.element, script)).join('\n'),
+  )
+  return `${[header.join('\n'), ...blocks].join('\n\n')}\n`
 }
 
-export function downloadFountain(
-  raw: string,
-  settings: FormatSettings = DEFAULT_SETTINGS,
-): void {
-  const content = scriptToFountain(raw, settings)
-  const name = sanitizeFilename(settings.titlePage.title || 'play-script')
-  downloadText(content, `${name}.fountain`)
+export function downloadFountain(script: FormattedScript): void {
+  downloadText(scriptToFountain(script), `${exportFilename(script)}.fountain`)
 }

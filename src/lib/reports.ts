@@ -1,5 +1,6 @@
-import type { FormatSettings, ScriptElement } from '../types/script'
-import { countFrontMatterPages, estimatePageCount, estimateRuntimeMinutes } from './pagination'
+import type { FormattedScript } from './formatter'
+import { headingLabel } from './layout'
+import { baseName } from './names'
 
 export interface CharacterReport {
   name: string
@@ -23,99 +24,86 @@ export interface ScriptReport {
   totalDialogueLines: number
 }
 
-function normalizeCharacterName(name: string): string {
-  return name.replace(/\s*\([^)]*\)\s*/g, '').trim().toUpperCase()
-}
-
-export function generateScriptReport(
-  elements: ScriptElement[],
-  settings: FormatSettings,
-): ScriptReport {
-  const charMap = new Map<string, CharacterReport>()
+export function generateScriptReport(script: FormattedScript): ScriptReport {
+  const { elements, settings } = script
+  const characters = new Map<string, CharacterReport>()
   const scenes: SceneReport[] = []
-
-  let currentAct = ''
-  let currentScene = ''
-  let currentSetting = ''
-  let sceneCharacters = new Set<string>()
-  let sceneStartLine = 0
-  let currentCharacter = ''
+  let act = ''
+  let scene: SceneReport | null = null
+  let speaker = ''
   let totalDialogueLines = 0
 
-  const bodyElements = elements.filter(
-    (e) => !['title', 'subtitle', 'author', 'blank'].includes(e.type),
-  )
-
-  function flushScene() {
-    if (currentScene || currentAct) {
-      scenes.push({
-        act: currentAct,
-        scene: currentScene,
-        setting: currentSetting,
-        characters: [...sceneCharacters].sort(),
-        lineNumber: sceneStartLine,
-      })
+  const currentScene = (lineNumber: number): SceneReport => {
+    if (!scene) {
+      scene = { act, scene: '', setting: '', characters: [], lineNumber }
+      scenes.push(scene)
     }
-    sceneCharacters = new Set()
+    return scene
+  }
+  const addSpeaker = (cue: string, lineNumber: number): string => {
+    const name = baseName(cue)
+    const present = currentScene(lineNumber).characters
+    if (!present.includes(name)) present.push(name)
+    if (!characters.has(name)) characters.set(name, { name, lineCount: 0, wordCount: 0 })
+    return name
+  }
+  const addLines = (name: string, text: string) => {
+    const entry = characters.get(name)
+    if (!entry) return
+    const lines = text.split('\n').filter((l) => l && !/^\(.*\)$/.test(l))
+    entry.lineCount += lines.length
+    entry.wordCount += lines.join(' ').split(/\s+/).filter(Boolean).length
+    totalDialogueLines += lines.length
   }
 
-  for (const el of bodyElements) {
-    if (el.type === 'act') {
-      flushScene()
-      currentAct = el.text
-      currentScene = ''
-      currentSetting = ''
-      sceneStartLine = el.lineNumber
-    } else if (el.type === 'scene') {
-      flushScene()
-      currentScene = el.text
-      currentSetting = ''
-      sceneStartLine = el.lineNumber
-    } else if (el.type === 'setting') {
-      currentSetting = el.text
-    } else if (el.type === 'character') {
-      currentCharacter = normalizeCharacterName(el.text)
-      sceneCharacters.add(currentCharacter)
-      const key = currentCharacter
-      const existing = charMap.get(key) ?? {
-        name: key,
-        lineCount: 0,
-        wordCount: 0,
+  for (const el of elements) {
+    switch (el.type) {
+      case 'act':
+        act = headingLabel('act', el.text, settings)
+        scene = null
+        speaker = ''
+        break
+      case 'scene':
+        scene = {
+          act,
+          scene: headingLabel('scene', el.text, settings),
+          setting: '',
+          characters: [],
+          lineNumber: el.lineNumber,
+        }
+        scenes.push(scene)
+        speaker = ''
+        break
+      case 'setting':
+      case 'stage_direction': {
+        // The first direction after a heading describes the place.
+        const target = scene as SceneReport | null
+        if (target && !target.setting && !target.characters.length) target.setting = el.text
+        break
       }
-      charMap.set(key, existing)
-    } else if (el.type === 'dialogue' && currentCharacter) {
-      totalDialogueLines++
-      const key = currentCharacter
-      const existing = charMap.get(key) ?? {
-        name: key,
-        lineCount: 0,
-        wordCount: 0,
-      }
-      const words = el.text.split(/\s+/).filter(Boolean).length
-      charMap.set(key, {
-        ...existing,
-        lineCount: existing.lineCount + el.text.split('\n').length,
-        wordCount: existing.wordCount + words,
-      })
-      sceneCharacters.add(key)
+      case 'character':
+        speaker = addSpeaker(el.text, el.lineNumber)
+        if (el.dualCharacter) {
+          addLines(addSpeaker(el.dualCharacter, el.lineNumber), el.dualDialogue ?? '')
+        }
+        break
+      case 'dialogue':
+        addLines(speaker, el.text)
+        break
     }
   }
-
-  flushScene()
-
-  const pageCount = estimatePageCount(bodyElements, settings)
-  const runtimeMinutes = estimateRuntimeMinutes(
-    pageCount,
-    countFrontMatterPages(settings) > 0,
-  )
 
   return {
-    characters: [...charMap.values()].sort((a, b) => b.lineCount - a.lineCount),
+    characters: [...characters.values()].sort((a, b) => b.lineCount - a.lineCount),
     scenes,
-    pageCount,
-    runtimeMinutes,
+    pageCount: script.pageCount,
+    runtimeMinutes: script.estimatedRuntimeMinutes,
     totalDialogueLines,
   }
+}
+
+export function sceneLabel(scene: SceneReport): string {
+  return [scene.act, scene.scene].filter(Boolean).join(' — ') || `From line ${scene.lineNumber}`
 }
 
 export function formatCharacterListReport(report: ScriptReport): string {
@@ -132,13 +120,7 @@ export function formatCharacterListReport(report: ScriptReport): string {
 export function formatSceneBreakdownReport(report: ScriptReport): string {
   const lines = ['SCENE BREAKDOWN', '', '='.repeat(40), '']
   for (const scene of report.scenes) {
-    const label = [
-      scene.act ? `Act ${scene.act}` : '',
-      scene.scene ? `Scene ${scene.scene}` : '',
-    ]
-      .filter(Boolean)
-      .join(' — ')
-    lines.push(label || `Scene at line ${scene.lineNumber}`)
+    lines.push(sceneLabel(scene))
     if (scene.setting) lines.push(`  Setting: ${scene.setting}`)
     if (scene.characters.length) {
       lines.push(`  Characters: ${scene.characters.join(', ')}`)

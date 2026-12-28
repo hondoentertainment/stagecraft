@@ -2,11 +2,11 @@ import { useCallback, useRef, useState } from 'react'
 import {
   getAcceptedFileTypes,
   importScriptFile,
-  isSupportedScriptFile,
+  type ImportResult,
 } from '../lib/importScript'
 
 interface ScriptUploadProps {
-  onImport: (text: string, filename: string) => void
+  onImport: (result: ImportResult) => void
   onLoadSample?: () => void
   children: React.ReactNode
 }
@@ -31,7 +31,7 @@ export function ScriptUpload({ onImport, onLoadSample, children }: ScriptUploadP
         return
       }
 
-      onImport(result.text, result.filename)
+      onImport(result)
     },
     [onImport],
   )
@@ -61,10 +61,6 @@ export function ScriptUpload({ onImport, onLoadSample, children }: ScriptUploadP
       setDragging(false)
       const file = e.dataTransfer.files[0]
       if (!file) return
-      if (!isSupportedScriptFile(file)) {
-        setError(`Unsupported file type. Use ${getAcceptedFileTypes()}.`)
-        return
-      }
       void processFile(file)
     },
     [processFile],

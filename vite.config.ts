@@ -10,26 +10,19 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg'],
+      includeAssets: ['favicon.svg', 'icon-192.png', 'icon-512.png'],
       manifest: false,
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'google-fonts-cache',
-              expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365 },
-            },
-          },
-        ],
+        globPatterns: ['**/*.{js,css,html,ico,svg,png,woff2}'],
+        globIgnores: ['og.png'],
       },
     }),
   ],
   test: {
     globals: false,
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    // The app ships mammoth's browser build, which reads ArrayBuffers; the Node build does not.
+    alias: { mammoth: 'mammoth/mammoth.browser.js' },
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 })

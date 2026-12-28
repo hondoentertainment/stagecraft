@@ -1,13 +1,13 @@
-import { useMemo } from 'react'
-import type { FormatSettings, ScriptElementType, TypeOverrides } from '../types/script'
-import { formatScript } from '../lib/formatter'
+import { memo, useState } from 'react'
+import { useStableHandler } from '../hooks/useStableHandler'
+import type { ScriptElementType, TypeOverrides } from '../types/script'
+import type { FormattedScript } from '../lib/formatter'
 import { ALL_ELEMENT_TYPES, getElementLabel } from '../lib/parser'
 
 interface ScriptOutlineProps {
-  rawScript: string
-  settings: FormatSettings
+  script: FormattedScript
   typeOverrides: TypeOverrides
-  onTypeOverride: (lineNumber: number, type: ScriptElementType) => void
+  onTypeOverride: (lineNumber: number, type: ScriptElementType | null) => void
   onLineClick: (lineNumber: number) => void
 }
 
@@ -25,24 +25,22 @@ const TYPE_COLORS: Record<string, string> = {
 }
 
 export function ScriptOutline({
-  rawScript,
-  settings,
+  script,
   typeOverrides,
   onTypeOverride,
   onLineClick,
 }: ScriptOutlineProps) {
-  const formatted = useMemo(
-    () => formatScript(rawScript, settings, typeOverrides),
-    [rawScript, settings, typeOverrides],
-  )
+  // Rows skip redrawing when their line is unchanged, so their handlers must stay the same.
+  const typeOverrideHandler = useStableHandler(onTypeOverride)
+  const lineClickHandler = useStableHandler(onLineClick)
 
-  const visible = formatted.elements.filter((e) => e.type !== 'blank')
+  const visible = script.elements.filter((e) => e.type !== 'blank')
 
   return (
     <div className="flex h-full flex-col">
-      {formatted.warnings.length > 0 && (
+      {script.warnings.length > 0 && (
         <div className="mb-4 space-y-2">
-          {formatted.warnings.map((warning) => (
+          {script.warnings.map((warning) => (
             <button
               key={warning.id}
               type="button"
@@ -66,7 +64,7 @@ export function ScriptOutline({
           Parsed Structure
         </h3>
         <span className="text-xs text-zinc-600">
-          {visible.length} elements · {formatted.pageCount} pg · ~{formatted.estimatedRuntimeMinutes}m
+          {visible.length} elements · {script.pageCount} pg · ~{script.estimatedRuntimeMinutes}m
         </span>
       </div>
 
@@ -79,46 +77,89 @@ export function ScriptOutline({
             </p>
           </li>
         )}
-        {visible.map((el, i) => {
-          const isOverridden = typeOverrides[el.lineNumber] !== undefined
-          return (
-            <li
-              key={`${el.lineNumber}-${i}`}
-              className="group flex items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-zinc-800/50"
-            >
-              <select
-                value={el.type}
-                onChange={(e) =>
-                  onTypeOverride(el.lineNumber, e.target.value as ScriptElementType)
-                }
-                className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-medium outline-none ${TYPE_COLORS[el.type] ?? 'bg-zinc-700 text-zinc-300'} ${isOverridden ? 'ring-1 ring-amber-500/50' : ''}`}
-                title="Override element type"
-              >
-                {ALL_ELEMENT_TYPES.filter((t) => t !== 'blank').map((t) => (
-                  <option key={t} value={t} className="bg-zinc-900 text-zinc-200">
-                    {getElementLabel(t)}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => onLineClick(el.lineNumber)}
-                className="min-w-0 flex-1 truncate text-left text-zinc-400 transition hover:text-zinc-200"
-                title={`Jump to line ${el.lineNumber}`}
-              >
-                {el.text || '(empty)'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onLineClick(el.lineNumber)}
-                className="shrink-0 text-zinc-600 transition hover:text-amber-400"
-              >
-                L{el.lineNumber}
-              </button>
-            </li>
-          )
-        })}
+        {visible.map((el, i) => (
+          <OutlineRow
+            key={i}
+            type={el.type}
+            text={el.text}
+            lineNumber={el.lineNumber}
+            isOverridden={typeOverrides[el.lineNumber] !== undefined}
+            onTypeOverride={typeOverrideHandler}
+            onLineClick={lineClickHandler}
+          />
+        ))}
       </ul>
     </div>
   )
 }
+
+interface OutlineRowProps {
+  type: ScriptElementType
+  text: string
+  lineNumber: number
+  isOverridden: boolean
+  onTypeOverride: ScriptOutlineProps['onTypeOverride']
+  onLineClick: ScriptOutlineProps['onLineClick']
+}
+
+const OutlineRow = memo(function OutlineRow({
+  type,
+  text,
+  lineNumber,
+  isOverridden,
+  onTypeOverride,
+  onLineClick,
+}: OutlineRowProps) {
+  // A full play has thousands of rows, so each list of types is built only when reached for.
+  const [listed, setListed] = useState(false)
+  const showTypes = () => setListed(true)
+
+  return (
+    <li
+      className="group flex items-start gap-2 rounded-md px-2 py-1.5 text-xs [contain-intrinsic-size:auto_30px] [content-visibility:auto] hover:bg-zinc-800/50"
+    >
+      <select
+        value={type}
+        aria-label={`Type of line ${lineNumber}`}
+        onPointerEnter={showTypes}
+        onPointerDown={showTypes}
+        onFocus={showTypes}
+        onChange={(e) =>
+          onTypeOverride(
+            lineNumber,
+            e.target.value === 'auto' ? null : (e.target.value as ScriptElementType),
+          )
+        }
+        className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-medium outline-none ${TYPE_COLORS[type] ?? 'bg-zinc-700 text-zinc-300'} ${isOverridden ? 'ring-1 ring-amber-500/50' : ''}`}
+        title="Override element type"
+      >
+        {isOverridden && (
+          <option value="auto" className="bg-zinc-900 text-zinc-200">
+            Detect automatically
+          </option>
+        )}
+        {(listed ? ALL_ELEMENT_TYPES.filter((t) => t !== 'blank') : [type]).map((t) => (
+          <option key={t} value={t} className="bg-zinc-900 text-zinc-200">
+            {getElementLabel(t)}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={() => onLineClick(lineNumber)}
+        className="min-w-0 flex-1 truncate text-left text-zinc-400 transition hover:text-zinc-200"
+        title={`Jump to line ${lineNumber}`}
+      >
+        {text || '(empty)'}
+      </button>
+      <button
+        type="button"
+        onClick={() => onLineClick(lineNumber)}
+        aria-label={`Go to line ${lineNumber}`}
+        className="shrink-0 text-zinc-500 transition hover:text-amber-400"
+      >
+        L{lineNumber}
+      </button>
+    </li>
+  )
+})

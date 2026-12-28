@@ -1,449 +1,441 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useModal } from './hooks/useModal'
-import { CastPanel } from './components/CastPanel'
-import { FormatPreview } from './components/FormatPreview'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { ExportMenu } from './components/ExportMenu'
+import { MobileToolsBar } from './components/MobileToolsBar'
+import { Notice, type NoticeMessage } from './components/Notice'
 import { OnboardingModal } from './components/OnboardingModal'
 import { ProjectsPanel } from './components/ProjectsPanel'
-import { ReportsPanel } from './components/ReportsPanel'
-import { ScriptOutline } from './components/ScriptOutline'
+import { ScriptPages } from './components/ScriptPages'
+import { ScriptTools } from './components/ScriptTools'
 import { ScriptUpload } from './components/ScriptUpload'
 import { SettingsPanel } from './components/SettingsPanel'
-import { useAutosave } from './hooks/useAutosave'
+import { TOOL_TABS, type ToolTab } from './components/toolTabs'
+import { ViewToggle, type View } from './components/ViewToggle'
+import { useAutosave, type AutosaveStatus } from './hooks/useAutosave'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
-import { copyToClipboard, downloadText, printScript, sanitizeFilename } from './lib/export'
-import { formatScript } from './lib/formatter'
-import { deriveTitleFromImport } from './lib/importScript'
+import { usePrinting } from './hooks/usePrinting'
+import { copyToClipboard, downloadText, exportFilename } from './lib/export'
+import { formatScript, type FormattedScript } from './lib/formatter'
+import { deriveTitleFromImport, type ImportResult } from './lib/importScript'
+import { parseScript, remapOverrides } from './lib/parser'
 import { applyPreset } from './lib/presets'
 import { buildShareUrl, decodeShareLink } from './lib/share'
 import {
   createProject,
+  getActiveProjectId,
   hasCompletedOnboarding,
+  listProjects,
   loadDraft,
   saveProject,
+  setActiveProjectId,
 } from './lib/storage'
+import { selectLine } from './lib/textareaScroll'
 import { DEFAULT_SETTINGS, SAMPLE_SCRIPT } from './types/script'
-import type {
-  CastMetadata,
-  FormatSettings,
-  ScriptElementType,
-  ScriptProject,
-  TypeOverrides,
-} from './types/script'
+import type { ScriptElementType, ScriptProject, ScriptState } from './types/script'
 
-type View = 'split' | 'editor' | 'preview'
-type SidebarTab = 'outline' | 'cast' | 'reports' | 'tips'
+const SAMPLE_STATE: ScriptState = {
+  rawScript: SAMPLE_SCRIPT,
+  settings: DEFAULT_SETTINGS,
+  typeOverrides: {},
+  castMetadata: {},
+}
+
+/** Runs an export from its own chunk. May return a note for the user. */
+type Exporter = (script: FormattedScript) => Promise<string | undefined | void>
+
+const EXPORTERS = {
+  docx: async (script) => (await import('./lib/docxExport')).downloadScriptDocx(script),
+  pdf: async (script) => (await import('./lib/pdfExport')).downloadScriptPdf(script),
+  fountain: async (script) => (await import('./lib/fountainExport')).downloadFountain(script),
+  fdx: async (script) => (await import('./lib/fdxExport')).downloadFdx(script),
+  zip: async (script) => (await import('./lib/submissionExport')).downloadSubmissionPackage(script),
+} satisfies Record<string, Exporter>
+
+/** Browsers take seconds to paste a whole play into a text box, so larger pastes skip that path. */
+const LARGE_PASTE = 20_000
+
+const isShareLink = () => window.location.hash.startsWith('#s=')
 
 export default function App() {
-  const draft = loadDraft()
-  const [rawScript, setRawScript] = useState(draft?.rawScript ?? SAMPLE_SCRIPT)
-  const [settings, setSettings] = useState<FormatSettings>(
-    draft?.settings ?? DEFAULT_SETTINGS,
-  )
-  const [typeOverrides, setTypeOverrides] = useState<TypeOverrides>(
-    draft?.typeOverrides ?? {},
-  )
-  const [castMetadata, setCastMetadata] = useState<CastMetadata>(
-    draft?.castMetadata ?? {},
-  )
-  const [onboardingOpen, setOnboardingOpen] = useState(!hasCompletedOnboarding())
-  const [shareCopied, setShareCopied] = useState(false)
+  const [state, setState] = useState<ScriptState>(() => loadDraft() ?? SAMPLE_STATE)
+  const [projectId, setProjectId] = useState(getActiveProjectId)
+  const [notice, setNotice] = useState<NoticeMessage | null>(null)
+  const [onboardingOpen, setOnboardingOpen] = useState(() => !hasCompletedOnboarding() && !isShareLink())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [view, setView] = useState<View>('split')
-  const [copied, setCopied] = useState(false)
-  const [exporting, setExporting] = useState<string | null>(null)
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('outline')
-  const [savedFlash, setSavedFlash] = useState(false)
+  const [toolTab, setToolTab] = useState<ToolTab>('outline')
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [savedFlash, setSavedFlash] = useState(false)
+  const [exporting, setExporting] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  const autosaveStatus = useAutosave(
-    rawScript,
-    settings,
-    typeOverrides,
-    castMetadata,
+  const autosaveStatus = useAutosave(state)
+  const printing = usePrinting()
+
+  // Typing stays quick in a full-length play: the pages catch up when there is time.
+  const deferred = useDeferredValue(state)
+  const script = useMemo(() => format(deferred), [deferred])
+  const currentScript = useCallback(
+    () => (deferred === state ? script : format(state)),
+    [deferred, state, script],
   )
 
-  useEffect(() => {
-    const hash = window.location.hash
-    if (!hash.startsWith('#s=')) return
-    void decodeShareLink(hash).then((payload) => {
-      if (!payload) return
-      setRawScript(payload.script)
-      if (payload.settings) {
-        setSettings((prev) => ({ ...prev, ...payload.settings }))
-      }
-      if (payload.typeOverrides) setTypeOverrides(payload.typeOverrides)
-      if (payload.castMetadata) setCastMetadata(payload.castMetadata)
-      window.history.replaceState(null, '', window.location.pathname)
-    })
+  const update = useCallback((patch: Partial<ScriptState>) => {
+    setState((prev) => ({ ...prev, ...patch }))
   }, [])
 
-  const formatted = useMemo(
-    () => formatScript(rawScript, settings, typeOverrides, castMetadata),
-    [rawScript, settings, typeOverrides, castMetadata],
+  const linkProject = useCallback((id: string | null) => {
+    setActiveProjectId(id)
+    setProjectId(id)
+  }, [])
+
+  /** Swaps in a different script, always with a way back to the one it replaced. */
+  const replaceScript = useCallback(
+    (next: ScriptState, nextProjectId: string | null, text: string) => {
+      const previous = state
+      const previousProjectId = projectId
+      setState(next)
+      linkProject(nextProjectId)
+      setNotice({
+        tone: 'info',
+        text,
+        action: {
+          label: 'Undo',
+          run: () => {
+            setState(previous)
+            linkProject(previousProjectId)
+            setNotice(null)
+          },
+        },
+      })
+    },
+    [state, projectId, linkProject],
   )
 
-  const handleSaveProject = useCallback(() => {
-    const project = createProject(
-      settings.titlePage.title || 'Untitled Play',
-      rawScript,
-      settings,
-      typeOverrides,
-      castMetadata,
+  const openSharedLink = useCallback(async () => {
+    if (!isShareLink()) return
+    const shared = await decodeShareLink(window.location.hash)
+    window.history.replaceState(null, '', window.location.pathname)
+    if (!shared) {
+      setNotice({ tone: 'error', text: 'That share link is incomplete or damaged. Ask for a new one.' })
+      return
+    }
+    const own = state.rawScript.trim() && state.rawScript !== SAMPLE_SCRIPT
+    if (own) {
+      const name = `${format(state).titlePage.title} (before shared script)`
+      if (!saveProject(createProject(name, state))) {
+        setNotice({
+          tone: 'error',
+          text: 'The shared script was not opened, because your own draft could not be saved first.',
+        })
+        return
+      }
+    }
+    replaceScript(
+      shared,
+      null,
+      own ? 'Opened the shared script. Your own draft is saved in Projects.' : 'Opened the shared script.',
     )
-    saveProject(project)
+  }, [state, replaceScript])
+
+  const openSharedLinkRef = useRef(openSharedLink)
+  useEffect(() => {
+    openSharedLinkRef.current = openSharedLink
+  }, [openSharedLink])
+  useEffect(() => {
+    const open = () => void openSharedLinkRef.current()
+    open()
+    window.addEventListener('hashchange', open)
+    return () => window.removeEventListener('hashchange', open)
+  }, [])
+
+  const flashSaved = () => {
     setSavedFlash(true)
     setTimeout(() => setSavedFlash(false), 2000)
-  }, [rawScript, settings, typeOverrides, castMetadata])
+  }
+
+  const saveAs = (name: string): boolean => {
+    const project = createProject(name, state)
+    if (!saveProject(project)) return false
+    linkProject(project.id)
+    flashSaved()
+    return true
+  }
+
+  const handleSave = () => {
+    const existing = listProjects().find((p) => p.id === projectId)
+    const saved = existing
+      ? saveProject({ ...existing, ...state })
+      : saveAs(currentScript().titlePage.title)
+    if (saved) flashSaved()
+    else setNotice({ tone: 'error', text: 'Not saved: this browser’s storage is full or blocked. Export a copy to keep your work.' })
+  }
+
+  const handleCopy = async () => {
+    if (await copyToClipboard(currentScript().plainText)) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } else {
+      setNotice({ tone: 'error', text: 'The browser blocked copying. Use Export → .txt instead.' })
+    }
+  }
+
+  const handleShare = async () => {
+    const { rawScript, ...rest } = state
+    const url = await buildShareUrl(window.location.origin, { v: 1, script: rawScript, ...rest })
+    const ok = await copyToClipboard(url)
+    setNotice(
+      ok
+        ? {
+            tone: 'info',
+            text:
+              url.length > 8000
+                ? 'Link copied. It holds the whole script, so it is long and some chat and email apps may cut it off. Sending an export is safer.'
+                : 'Link copied. It holds the whole script, so anyone with the link can read it.',
+          }
+        : { tone: 'error', text: 'The browser blocked copying the link.' },
+    )
+  }
+
+  const runExport = async (key: keyof typeof EXPORTERS) => {
+    setExporting(key)
+    try {
+      const run: Exporter = EXPORTERS[key]
+      const note = await run(currentScript())
+      if (note) setNotice({ tone: 'info', text: note })
+    } catch (error) {
+      console.error(error)
+      setNotice({ tone: 'error', text: `The .${key} export failed. Reload the page and try again, or pick another format.` })
+    } finally {
+      setExporting(null)
+    }
+  }
+
+  const handleImport = (result: ImportResult) => {
+    const hasTitle = parseScript(result.text).some((e) => e.type === 'title')
+    replaceScript(
+      {
+        rawScript: result.text,
+        typeOverrides: {},
+        castMetadata: {},
+        settings: {
+          ...state.settings,
+          synopsis: '',
+          titlePage: {
+            title: hasTitle ? '' : deriveTitleFromImport(result.filename),
+            subtitle: '',
+            author: '',
+            contact: result.titlePage?.contact ?? state.settings.titlePage.contact,
+            copyright: result.titlePage?.copyright ?? '',
+          },
+        },
+      },
+      null,
+      `Imported ${result.filename}.`,
+    )
+  }
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const text = event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
+    if (text.length < LARGE_PASTE) return
+    event.preventDefault()
+    const { value, selectionStart, selectionEnd } = event.currentTarget
+    const rawScript = value.slice(0, selectionStart) + text + value.slice(selectionEnd)
+    replaceScript(
+      { ...state, rawScript, typeOverrides: remapOverrides(value, rawScript, state.typeOverrides) },
+      projectId,
+      'Pasted the script.',
+    )
+  }
+
+  const handleTypeOverride = (lineNumber: number, type: ScriptElementType | null) => {
+    const next = { ...state.typeOverrides }
+    if (type) next[lineNumber] = type
+    else delete next[lineNumber]
+    update({ typeOverrides: next })
+  }
+
+  const handleLineClick = (lineNumber: number) => {
+    if (textareaRef.current) selectLine(textareaRef.current, lineNumber)
+  }
+
+  const showWarnings = () => {
+    setToolTab('outline')
+    if (view !== 'split') setView('split')
+    if (window.matchMedia('(max-width: 1023px)').matches) setMobileToolsOpen(true)
+  }
 
   useKeyboardShortcuts({
-    onSave: handleSaveProject,
-    onPrint: () => printScript(settings),
+    onSave: handleSave,
+    onPrint: () => window.print(),
     onCopy: () => void handleCopy(),
   })
 
-  const handleCopy = useCallback(async () => {
-    const ok = await copyToClipboard(formatted.plainText)
-    if (ok) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
-  }, [formatted.plainText])
+  const tools = {
+    tab: toolTab,
+    script,
+    typeOverrides: state.typeOverrides,
+    castMetadata: state.castMetadata,
+    onTypeOverride: handleTypeOverride,
+    onCastChange: (castMetadata: ScriptState['castMetadata']) => update({ castMetadata }),
+  }
 
-  const handleDownload = useCallback(() => {
-    const name = sanitizeFilename(settings.titlePage.title)
-    downloadText(formatted.plainText, `${name}.txt`)
-  }, [formatted.plainText, settings.titlePage.title])
-
-  const runExport = useCallback(
-    async (key: string, fn: () => Promise<void>) => {
-      setExporting(key)
-      try {
-        await fn()
-      } finally {
-        setExporting(null)
-      }
-    },
-    [],
-  )
-
-  const handleDownloadDocx = useCallback(() => {
-    void runExport('docx', async () => {
-      const { downloadScriptDocx } = await import('./lib/docxExport')
-      await downloadScriptDocx(rawScript, settings, castMetadata)
-    })
-  }, [rawScript, settings, castMetadata, runExport])
-
-  const handleDownloadPdf = useCallback(() => {
-    void runExport('pdf', async () => {
-      const { downloadScriptPdf } = await import('./lib/pdfExport')
-      await downloadScriptPdf(rawScript, settings, castMetadata)
-    })
-  }, [rawScript, settings, castMetadata, runExport])
-
-  const handleDownloadFountain = useCallback(() => {
-    void runExport('fountain', async () => {
-      const { downloadFountain } = await import('./lib/fountainExport')
-      downloadFountain(rawScript, settings)
-    })
-  }, [rawScript, settings, runExport])
-
-  const handleDownloadFdx = useCallback(() => {
-    void runExport('fdx', async () => {
-      const { downloadFdx } = await import('./lib/fdxExport')
-      downloadFdx(rawScript, settings)
-    })
-  }, [rawScript, settings, runExport])
-
-  const handleDownloadSubmission = useCallback(() => {
-    void runExport('zip', async () => {
-      const { downloadSubmissionPackage } = await import('./lib/submissionExport')
-      await downloadSubmissionPackage(rawScript, settings, castMetadata)
-    })
-  }, [rawScript, settings, castMetadata, runExport])
-
-  const handleShare = useCallback(async () => {
-    const url = await buildShareUrl(window.location.origin, {
-      v: 1,
-      script: rawScript,
-      settings,
-      typeOverrides,
-      castMetadata,
-    })
-    const ok = await copyToClipboard(url)
-    if (ok) {
-      setShareCopied(true)
-      setTimeout(() => setShareCopied(false), 2000)
-    }
-  }, [rawScript, settings, typeOverrides, castMetadata])
-
-  const handlePrint = useCallback(() => {
-    printScript(settings)
-  }, [settings])
-
-  const handleImport = useCallback((text: string, filename: string) => {
-    setRawScript(text)
-    setTypeOverrides({})
-    setCastMetadata({})
-    setSettings((prev) => ({
-      ...prev,
-      titlePage: {
-        ...prev.titlePage,
-        title: deriveTitleFromImport(filename),
-      },
-    }))
-  }, [])
-
-  const handleTypeOverride = useCallback(
-    (lineNumber: number, type: ScriptElementType) => {
-      setTypeOverrides((prev) => ({ ...prev, [lineNumber]: type }))
-    },
-    [],
-  )
-
-  const handleLineClick = useCallback((lineNumber: number) => {
-    const textarea = textareaRef.current
-    if (!textarea) return
-    const lines = rawScript.split('\n')
-    let pos = 0
-    for (let i = 0; i < lineNumber - 1 && i < lines.length; i++) {
-      pos += lines[i].length + 1
-    }
-    textarea.focus()
-    textarea.setSelectionRange(pos, pos + (lines[lineNumber - 1]?.length ?? 0))
-    const lineHeight = parseInt(getComputedStyle(textarea).lineHeight) || 20
-    textarea.scrollTop = Math.max(0, (lineNumber - 3) * lineHeight)
-  }, [rawScript])
-
-  const handleLoadProject = useCallback((project: ScriptProject) => {
-    setRawScript(project.rawScript)
-    setSettings(project.settings)
-    setTypeOverrides(project.typeOverrides)
-    setCastMetadata(project.castMetadata ?? {})
-  }, [])
-
-  const handleApplyDgFormat = useCallback(() => {
-    setSettings(applyPreset('dramatists-guild', settings))
-  }, [settings])
+  const projectActions = [
+    { label: savedFlash ? 'Saved!' : 'Save', title: 'Save project (Ctrl+S)', run: handleSave },
+    { label: 'Projects', run: () => setProjectsOpen(true) },
+    { label: 'Share', title: 'Copy a link that contains this script', run: () => void handleShare() },
+    { label: 'Settings', run: () => setSettingsOpen(true) },
+  ]
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col lg:h-screen print:block print:h-auto">
       <header className="no-print sticky top-0 z-40 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1800px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 text-sm font-bold text-black">
+            <div
+              aria-hidden="true"
+              className="hidden size-9 items-center justify-center rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 text-sm font-bold text-black min-[420px]:flex"
+            >
               S
             </div>
             <div>
-              <h1 className="text-base font-semibold tracking-tight text-white sm:text-lg">
-                Stagecraft
-              </h1>
-              <p className="hidden text-xs text-zinc-500 sm:block">
+              <h1 className="text-base font-semibold tracking-tight text-white sm:text-lg">Stagecraft</h1>
+              <p className="hidden text-xs text-zinc-400 xl:block">
                 Professional playwright formatter
                 <SaveStatus savedFlash={savedFlash} autosaveStatus={autosaveStatus} />
-                {formatted.warnings.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSidebarTab('outline')
-                      setMobileToolsOpen(true)
-                    }}
-                    className="ml-2 text-amber-400 underline-offset-2 hover:underline"
-                  >
-                    · {formatted.warnings.length} warning{formatted.warnings.length === 1 ? '' : 's'}
-                  </button>
-                )}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <ViewToggle view={view} onChange={setView} />
-
+            {projectActions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                onClick={action.run}
+                title={action.title}
+                className="btn-secondary hidden md:inline-flex"
+              >
+                {action.label}
+              </button>
+            ))}
             <button
               type="button"
-              onClick={handleSaveProject}
-              title="Save project (Ctrl+S)"
-              className="btn-secondary hidden sm:inline-flex"
-            >
-              {savedFlash ? 'Saved!' : 'Save'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setProjectsOpen(true)}
-              className="btn-secondary hidden sm:inline-flex"
-            >
-              Projects
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleShare()}
-              className="btn-secondary hidden sm:inline-flex"
-            >
-              {shareCopied ? 'Link copied!' : 'Share'}
-            </button>
-            <button
-              type="button"
-              onClick={handleApplyDgFormat}
-              className="btn-secondary hidden md:inline-flex"
+              onClick={() => update({ settings: applyPreset('dramatists-guild', state.settings) })}
+              title="Apply the Dramatists Guild format"
+              className="btn-secondary hidden xl:inline-flex"
             >
               DG format
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="btn-secondary hidden sm:inline-flex"
-            >
-              Settings
             </button>
             <ExportMenu
               copied={copied}
               exporting={exporting}
               onCopy={() => void handleCopy()}
-              onTxt={handleDownload}
-              onDocx={handleDownloadDocx}
-              onPdf={handleDownloadPdf}
-              onFountain={handleDownloadFountain}
-              onFdx={handleDownloadFdx}
-              onSubmission={handleDownloadSubmission}
-              onPrint={handlePrint}
+              onTxt={() => {
+                const current = currentScript()
+                downloadText(current.plainText, `${exportFilename(current)}.txt`)
+              }}
+              onDocx={() => void runExport('docx')}
+              onPdf={() => void runExport('pdf')}
+              onFountain={() => void runExport('fountain')}
+              onFdx={() => void runExport('fdx')}
+              onSubmission={() => void runExport('zip')}
+              onPrint={() => window.print()}
             />
           </div>
         </div>
+        <nav aria-label="Project" className="flex justify-around border-t border-zinc-800/60 md:hidden">
+          {[...projectActions, { label: 'Print', run: () => window.print() }].map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              onClick={action.run}
+              className="min-h-[44px] flex-1 text-xs text-zinc-300"
+            >
+              {action.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <main className="mx-auto flex w-full max-w-[1800px] flex-1 flex-col gap-0 pb-[52px] lg:flex-row lg:pb-0">
-        {(view === 'split' || view === 'editor') && (
-          <section className="no-print flex min-h-[40vh] flex-1 flex-col border-b border-zinc-800 lg:min-h-0 lg:max-w-[50%] lg:border-b-0 lg:border-r">
+      <main className="no-print mx-auto flex min-h-0 w-full max-w-[1800px] flex-1 flex-col pb-[52px] lg:flex-row lg:pb-0">
+        {view !== 'preview' && (
+          <section
+            aria-label="Editor"
+            className={`flex min-h-[40vh] flex-1 flex-col border-b border-zinc-800 lg:min-h-0 lg:border-b-0 lg:border-r ${
+              view === 'split' ? 'lg:max-w-[42%]' : ''
+            }`}
+          >
             <ScriptUpload
               onImport={handleImport}
-              onLoadSample={() => {
-                setRawScript(SAMPLE_SCRIPT)
-                setTypeOverrides({})
-                setCastMetadata({})
-              }}
+              onLoadSample={() => replaceScript(SAMPLE_STATE, null, 'Loaded the sample script.')}
             >
               <textarea
                 ref={textareaRef}
-                value={rawScript}
-                onChange={(e) => setRawScript(e.target.value)}
+                value={state.rawScript}
+                onChange={(e) => {
+                  const rawScript = e.target.value
+                  setState((prev) => ({
+                    ...prev,
+                    rawScript,
+                    typeOverrides: remapOverrides(prev.rawScript, rawScript, prev.typeOverrides),
+                  }))
+                }}
+                onPaste={handlePaste}
                 spellCheck={false}
                 placeholder="Paste, type, or upload a script (.txt, .docx, .fountain, .fdx, .md)…"
                 aria-label="Raw script editor"
-                className="min-h-[300px] flex-1 resize-none bg-transparent px-4 py-4 font-[family-name:var(--font-script)] text-base leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-600 sm:text-sm lg:min-h-0"
+                className="min-h-[300px] flex-1 resize-none bg-transparent px-4 py-4 font-[family-name:var(--font-script)] text-base leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-500 sm:text-sm lg:min-h-0"
               />
             </ScriptUpload>
           </section>
         )}
 
-        {(view === 'split' || view === 'preview') && (
-          <section className="flex min-h-[50vh] flex-1 flex-col lg:min-h-0">
-            <div className="no-print flex items-center justify-between border-b border-zinc-800/60 px-4 py-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Formatted Preview
-                <span className="ml-2 font-normal text-zinc-600">
-                  {formatted.pageCount} pages · ~{formatted.estimatedRuntimeMinutes} min
-                </span>
-                {formatted.warnings.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSidebarTab('outline')}
-                    className="ml-2 font-normal normal-case text-amber-400 hover:underline"
-                  >
-                    {formatted.warnings.length} warning{formatted.warnings.length === 1 ? '' : 's'}
-                  </button>
-                )}
-              </h2>
-              <div className="flex gap-3 sm:hidden">
+        {view !== 'editor' && (
+          <section aria-label="Preview" className="flex min-h-[50vh] min-w-0 flex-1 flex-col lg:min-h-0">
+            <h2 className="border-b border-zinc-800/60 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Formatted Preview
+              <span className="ml-2 font-normal normal-case text-zinc-400">
+                {script.pageCount} pages · ~{script.estimatedRuntimeMinutes} min
+              </span>
+              {script.warnings.length > 0 && (
                 <button
                   type="button"
-                  onClick={handleSaveProject}
-                  className="min-h-[44px] text-xs text-zinc-500 transition hover:text-zinc-300"
+                  onClick={showWarnings}
+                  className="ml-2 font-normal normal-case text-amber-400 hover:underline"
                 >
-                  {savedFlash ? 'Saved' : 'Save'}
+                  {script.warnings.length} warning{script.warnings.length === 1 ? '' : 's'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setProjectsOpen(true)}
-                  className="min-h-[44px] text-xs text-zinc-500 transition hover:text-zinc-300"
-                >
-                  Projects
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  className="min-h-[44px] text-xs text-zinc-500 transition hover:text-zinc-300"
-                >
-                  Settings
-                </button>
-              </div>
-            </div>
+              )}
+            </h2>
 
-            <div className="flex flex-1 overflow-hidden">
-              <div className="flex-1 overflow-y-auto bg-zinc-900/50 p-4 sm:p-8">
-                <FormatPreview
-                  rawScript={rawScript}
-                  settings={settings}
-                  typeOverrides={typeOverrides}
-                  castMetadata={castMetadata}
-                />
+            <div className="flex min-h-0 flex-1">
+              <div className="min-w-0 flex-1 overflow-y-auto bg-zinc-900/50 p-4 sm:p-6" tabIndex={0} role="region" aria-label="Script pages">
+                <ScriptPages script={script} />
               </div>
 
               {view === 'split' && (
-                <aside className="no-print hidden w-72 shrink-0 flex-col border-l border-zinc-800 bg-zinc-950/50 p-4 lg:flex lg:w-64 xl:w-72">
-                  <div
-                    className="mb-3 flex gap-1 rounded-lg bg-zinc-900 p-1"
-                    role="tablist"
-                    aria-label="Script tools"
-                  >
-                    <TabButton
-                      active={sidebarTab === 'outline'}
-                      onClick={() => setSidebarTab('outline')}
-                    >
-                      Outline
-                    </TabButton>
-                    <TabButton
-                      active={sidebarTab === 'cast'}
-                      onClick={() => setSidebarTab('cast')}
-                    >
-                      Cast
-                    </TabButton>
-                    <TabButton
-                      active={sidebarTab === 'reports'}
-                      onClick={() => setSidebarTab('reports')}
-                    >
-                      Reports
-                    </TabButton>
-                    <TabButton
-                      active={sidebarTab === 'tips'}
-                      onClick={() => setSidebarTab('tips')}
-                    >
-                      Guide
-                    </TabButton>
+                <aside className="hidden w-64 shrink-0 flex-col border-l border-zinc-800 bg-zinc-950/50 p-4 lg:flex xl:w-72">
+                  <div className="mb-3 flex gap-1 rounded-lg bg-zinc-900 p-1" role="tablist" aria-label="Script tools">
+                    {TOOL_TABS.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={toolTab === tab.id}
+                        onClick={() => setToolTab(tab.id)}
+                        className={`min-h-[36px] flex-1 rounded-md px-1 py-1.5 text-xs font-medium transition ${
+                          toolTab === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
-
-                  <div className="flex-1 overflow-y-auto">
-                    {sidebarTab === 'outline' && (
-                      <ScriptOutline
-                        rawScript={rawScript}
-                        settings={settings}
-                        typeOverrides={typeOverrides}
-                        onTypeOverride={handleTypeOverride}
-                        onLineClick={handleLineClick}
-                      />
-                    )}
-                    {sidebarTab === 'cast' && (
-                      <CastPanel
-                        rawScript={rawScript}
-                        castMetadata={castMetadata}
-                        onChange={setCastMetadata}
-                      />
-                    )}
-                    {sidebarTab === 'reports' && (
-                      <ReportsPanel rawScript={rawScript} settings={settings} />
-                    )}
-                    {sidebarTab === 'tips' && <FormattingGuide />}
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    <ScriptTools {...tools} onLineClick={handleLineClick} />
                   </div>
                 </aside>
               )}
@@ -452,427 +444,78 @@ export default function App() {
         )}
       </main>
 
-      <SettingsPanel
-        settings={settings}
-        onChange={setSettings}
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-      />
-
-      <OnboardingModal
-        open={onboardingOpen}
-        currentSettings={settings}
-        onApply={(s, script) => {
-          setSettings(s)
-          setRawScript(script)
-          setTypeOverrides({})
-          setCastMetadata({})
-        }}
-        onClose={() => setOnboardingOpen(false)}
-      />
-
-      <ProjectsPanel
-        open={projectsOpen}
-        onClose={() => setProjectsOpen(false)}
-        rawScript={rawScript}
-        settings={settings}
-        typeOverrides={typeOverrides}
-        castMetadata={castMetadata}
-        onLoadProject={handleLoadProject}
-      />
-
-      {(view === 'split' || view === 'preview') && (
+      {view !== 'editor' && (
         <MobileToolsBar
-          sidebarTab={sidebarTab}
-          onTabChange={setSidebarTab}
+          activeTab={toolTab}
+          onTabChange={setToolTab}
           open={mobileToolsOpen}
           onOpenChange={setMobileToolsOpen}
         >
-          {sidebarTab === 'outline' && (
-            <ScriptOutline
-              rawScript={rawScript}
-              settings={settings}
-              typeOverrides={typeOverrides}
-              onTypeOverride={handleTypeOverride}
-              onLineClick={(line) => {
-                handleLineClick(line)
-                setMobileToolsOpen(false)
-                if (view === 'preview') setView('split')
-              }}
-            />
-          )}
-          {sidebarTab === 'cast' && (
-            <CastPanel
-              rawScript={rawScript}
-              castMetadata={castMetadata}
-              onChange={setCastMetadata}
-            />
-          )}
-          {sidebarTab === 'reports' && (
-            <ReportsPanel rawScript={rawScript} settings={settings} />
-          )}
-          {sidebarTab === 'tips' && <FormattingGuide />}
+          <ScriptTools
+            {...tools}
+            onLineClick={(line) => {
+              setMobileToolsOpen(false)
+              setView('split')
+              // The editor may only appear with the next render.
+              setTimeout(() => handleLineClick(line), 50)
+            }}
+          />
         </MobileToolsBar>
       )}
 
-      <div className="hidden print-only">
-                <FormatPreview
-                  rawScript={rawScript}
-                  settings={settings}
-                  typeOverrides={typeOverrides}
-                  castMetadata={castMetadata}
-                />
-      </div>
+      {settingsOpen && (
+        <SettingsPanel
+          settings={state.settings}
+          detected={script.titlePage}
+          onChange={(settings) => update({ settings })}
+          open
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      <OnboardingModal
+        open={onboardingOpen}
+        currentSettings={state.settings}
+        onApply={(settings) => update({ settings })}
+        onClose={() => setOnboardingOpen(false)}
+      />
+
+      {projectsOpen && (
+        <ProjectsPanel
+          onClose={() => setProjectsOpen(false)}
+          activeProjectId={projectId}
+          defaultName={script.titlePage.title}
+          onSaveAs={saveAs}
+          onLoadProject={({ id, name, rawScript, settings, typeOverrides, castMetadata }: ScriptProject) =>
+            replaceScript({ rawScript, settings, typeOverrides, castMetadata }, id, `Opened ${name}.`)
+          }
+          onDeleted={(id) => {
+            if (id === projectId) linkProject(null)
+          }}
+        />
+      )}
+
+      <Notice notice={notice} onDismiss={() => setNotice(null)} />
+
+      {printing && (
+        <div className="print-only">
+          <ScriptPages script={currentScript()} />
+        </div>
+      )}
     </div>
   )
 }
 
-function SaveStatus({
-  savedFlash,
-  autosaveStatus,
-}: {
-  savedFlash: boolean
-  autosaveStatus: 'idle' | 'pending' | 'saved'
-}) {
-  if (savedFlash) {
-    return <span className="ml-2 text-emerald-400">· Project saved</span>
-  }
-  if (autosaveStatus === 'pending') {
-    return <span className="ml-2 text-zinc-600">· Saving draft…</span>
-  }
-  if (autosaveStatus === 'saved') {
-    return <span className="ml-2 text-emerald-400/80">· Draft saved</span>
+function format(state: ScriptState): FormattedScript {
+  return formatScript(state.rawScript, state.settings, state.typeOverrides, state.castMetadata)
+}
+
+function SaveStatus({ savedFlash, autosaveStatus }: { savedFlash: boolean; autosaveStatus: AutosaveStatus }) {
+  if (savedFlash) return <span className="ml-2 text-emerald-400">· Project saved</span>
+  if (autosaveStatus === 'pending') return <span className="ml-2">· Saving draft…</span>
+  if (autosaveStatus === 'saved') return <span className="ml-2 text-emerald-400">· Draft saved</span>
+  if (autosaveStatus === 'failed') {
+    return <span className="ml-2 text-red-400">· Draft not saved: browser storage is full</span>
   }
   return null
-}
-
-function MobileToolsBar({
-  sidebarTab,
-  onTabChange,
-  open,
-  onOpenChange,
-  children,
-}: {
-  sidebarTab: SidebarTab
-  onTabChange: (tab: SidebarTab) => void
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  children: React.ReactNode
-}) {
-  const sheetRef = useModal<HTMLDivElement>(open, () => onOpenChange(false))
-  const tabs: { id: SidebarTab; label: string }[] = [
-    { id: 'outline', label: 'Outline' },
-    { id: 'cast', label: 'Cast' },
-    { id: 'reports', label: 'Reports' },
-    { id: 'tips', label: 'Guide' },
-  ]
-
-  return (
-    <div className="no-print lg:hidden">
-      <nav
-        className="safe-bottom fixed inset-x-0 bottom-0 z-30 flex border-t border-zinc-800 bg-zinc-950/95 backdrop-blur-md"
-        aria-label="Script tools"
-      >
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => {
-              onTabChange(tab.id)
-              onOpenChange(true)
-            }}
-            aria-current={open && sidebarTab === tab.id ? 'page' : undefined}
-            className={`flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition ${
-              open && sidebarTab === tab.id
-                ? 'text-amber-400'
-                : 'text-zinc-500 hover:text-zinc-300'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </nav>
-
-      {open && (
-        <>
-          <button
-            type="button"
-            className="fixed inset-0 z-40 bg-black/50"
-            aria-label="Close script tools"
-            onClick={() => onOpenChange(false)}
-          />
-          <div
-            ref={sheetRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label={`${tabs.find((t) => t.id === sidebarTab)?.label ?? 'Script'} panel`}
-            className="safe-bottom fixed inset-x-0 bottom-[52px] z-50 flex max-h-[60vh] flex-col rounded-t-2xl border border-b-0 border-zinc-800 bg-zinc-950 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-              <h2 className="text-sm font-semibold text-white">
-                {tabs.find((t) => t.id === sidebarTab)?.label}
-              </h2>
-              <button
-                type="button"
-                onClick={() => onOpenChange(false)}
-                className="rounded-lg px-3 py-1.5 text-sm text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
-              >
-                Close
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4">{children}</div>
-          </div>
-        </>
-      )}
-    </div>
-  )
-}
-
-function ViewToggle({
-  view,
-  onChange,
-}: {
-  view: View
-  onChange: (v: View) => void
-}) {
-  const options: { id: View; label: string }[] = [
-    { id: 'split', label: 'Split' },
-    { id: 'editor', label: 'Edit' },
-    { id: 'preview', label: 'Preview' },
-  ]
-
-  return (
-    <div
-      className="flex rounded-lg bg-zinc-900 p-1"
-      role="tablist"
-      aria-label="Editor view"
-    >
-      {options.map((opt) => (
-        <button
-          key={opt.id}
-          type="button"
-          role="tab"
-          aria-selected={view === opt.id}
-          onClick={() => onChange(opt.id)}
-          className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition sm:px-3 ${
-            view === opt.id
-              ? 'bg-zinc-700 text-white'
-              : 'text-zinc-500 hover:text-zinc-300'
-          }`}
-        >
-          {opt.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function TabButton({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      className={`min-h-[36px] flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition ${
-        active ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-300'
-      }`}
-    >
-      {children}
-    </button>
-  )
-}
-
-function ExportMenu({
-  copied,
-  exporting,
-  onCopy,
-  onTxt,
-  onDocx,
-  onPdf,
-  onFountain,
-  onFdx,
-  onSubmission,
-  onPrint,
-}: {
-  copied: boolean
-  exporting: string | null
-  onCopy: () => void
-  onTxt: () => void
-  onDocx: () => void
-  onPdf: () => void
-  onFountain: () => void
-  onFdx: () => void
-  onSubmission: () => void
-  onPrint: () => void
-}) {
-  const [open, setOpen] = useState(false)
-
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open])
-
-  return (
-    <div className="relative flex items-center gap-2">
-      <button
-        type="button"
-        onClick={onCopy}
-        className="btn-secondary hidden min-[480px]:inline-flex"
-        title="Copy formatted text (Ctrl+Shift+C)"
-      >
-        {copied ? 'Copied!' : 'Copy'}
-      </button>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        className="btn-secondary"
-      >
-        Export {exporting ? '…' : '▾'}
-      </button>
-      <button type="button" onClick={onPrint} className="btn-primary" title="Print (Ctrl+P)">
-        Print
-      </button>
-
-      {open && (
-        <>
-          <button
-            type="button"
-            className="fixed inset-0 z-40"
-            aria-label="Close export menu"
-            onClick={() => setOpen(false)}
-          />
-          <div
-            role="menu"
-            className="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-zinc-700 bg-zinc-900 py-1 shadow-xl"
-          >
-            <ExportItem label=".txt" onClick={() => { onTxt(); setOpen(false) }} />
-            <ExportItem
-              label=".docx"
-              loading={exporting === 'docx'}
-              onClick={() => { onDocx(); setOpen(false) }}
-            />
-            <ExportItem
-              label=".pdf"
-              loading={exporting === 'pdf'}
-              onClick={() => { onPdf(); setOpen(false) }}
-            />
-            <ExportItem
-              label=".fountain"
-              loading={exporting === 'fountain'}
-              onClick={() => { onFountain(); setOpen(false) }}
-            />
-            <ExportItem
-              label=".fdx"
-              loading={exporting === 'fdx'}
-              onClick={() => { onFdx(); setOpen(false) }}
-            />
-            <hr className="my-1 border-zinc-800" />
-            <ExportItem
-              label="Submission ZIP"
-              loading={exporting === 'zip'}
-              onClick={() => { onSubmission(); setOpen(false) }}
-            />
-          </div>
-        </>
-      )}
-    </div>
-  )
-}
-
-function ExportItem({
-  label,
-  onClick,
-  loading,
-}: {
-  label: string
-  onClick: () => void
-  loading?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={loading}
-      className="flex w-full px-4 py-2 text-left text-sm text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-50"
-    >
-      {loading ? 'Exporting…' : label}
-    </button>
-  )
-}
-
-function FormattingGuide() {
-  return (
-    <div className="space-y-4 text-xs leading-relaxed text-zinc-400">
-      <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-        Formatting Guide
-      </h3>
-      <div className="space-y-3">
-        <GuideItem title="Upload" example=".txt, .docx, .fountain">
-          Upload or drag a script file into the editor to convert automatically.
-        </GuideItem>
-        <GuideItem title="Character names" example="MARCUS">
-          Use ALL CAPS on their own line before dialogue.
-        </GuideItem>
-        <GuideItem title="Modifiers" example="VOICE (V.O.)">
-          V.O., O.S., CONT'D, and similar extensions are supported.
-        </GuideItem>
-        <GuideItem title="Parentheticals" example="(quietly)">
-          Wrap actor direction in parentheses on its own line.
-        </GuideItem>
-        <GuideItem title="Act & Scene" example="ACT 1 / SCENE 2">
-          Mark structural breaks — combined or separate lines work.
-        </GuideItem>
-        <GuideItem title="Stage directions" example="(MARCUS exits.)">
-          Dramatists Guild format uses parenthetical action lines at 1.5&quot;.
-        </GuideItem>
-        <GuideItem title="Lyrics" example='SONG: "Title" / ~lyric line'>
-          DG musical format: ALL CAPS lyrics with one indent.
-        </GuideItem>
-        <GuideItem title="Cast page" example="Auto-generated">
-          Cast of Characters page appears between title page and script.
-        </GuideItem>
-        <GuideItem title="Transitions" example="FADE OUT.">
-          Standard transitions are centered-right automatically.
-        </GuideItem>
-        <GuideItem title="Shortcuts" example="Ctrl+S / Ctrl+P">
-          Save project and print from anywhere in the app.
-        </GuideItem>
-      </div>
-    </div>
-  )
-}
-
-function GuideItem({
-  title,
-  example,
-  children,
-}: {
-  title: string
-  example: string
-  children: React.ReactNode
-}) {
-  return (
-    <div>
-      <p className="font-medium text-zinc-300">{title}</p>
-      <code className="mt-0.5 block font-[family-name:var(--font-script)] text-amber-500/90">
-        {example}
-      </code>
-      <p className="mt-1">{children}</p>
-    </div>
-  )
 }

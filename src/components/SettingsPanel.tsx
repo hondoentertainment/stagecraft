@@ -1,9 +1,12 @@
+import { useState } from 'react'
 import { useModal } from '../hooks/useModal'
 import type { FormatPresetId, FormatSettings } from '../types/script'
 import { FORMAT_PRESETS, applyPreset } from '../lib/presets'
 
 interface SettingsPanelProps {
   settings: FormatSettings
+  /** What the script itself says, shown where a field is left empty. */
+  detected: { title: string; subtitle: string; author: string }
   onChange: (settings: FormatSettings) => void
   open: boolean
   onClose: () => void
@@ -26,8 +29,42 @@ function Field({
   )
 }
 
+/** Keeps what is being typed, and passes it on only once it is a usable number. */
+function NumberInput({
+  value,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  value: number
+  min: number
+  max: number
+  step: number
+  onChange: (value: number) => void
+}) {
+  const [typed, setTyped] = useState<string | null>(null)
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={typed ?? value}
+      onChange={(e) => {
+        setTyped(e.target.value)
+        const next = Number(e.target.value)
+        if (e.target.value && next >= min && next <= max) onChange(next)
+      }}
+      onBlur={() => setTyped(null)}
+      className="input-field"
+    />
+  )
+}
+
 export function SettingsPanel({
   settings,
+  detected,
   onChange,
   open,
   onClose,
@@ -44,7 +81,6 @@ export function SettingsPanel({
     onChange({
       ...settings,
       titlePage: { ...settings.titlePage, [key]: value },
-      formatPreset: 'custom',
     })
   }
 
@@ -110,6 +146,7 @@ export function SettingsPanel({
                   type="text"
                   value={settings.titlePage.title}
                   onChange={(e) => updateTitle('title', e.target.value)}
+                  placeholder={detected.title}
                   className="input-field"
                 />
               </Field>
@@ -118,6 +155,7 @@ export function SettingsPanel({
                   type="text"
                   value={settings.titlePage.subtitle}
                   onChange={(e) => updateTitle('subtitle', e.target.value)}
+                  placeholder={detected.subtitle}
                   className="input-field"
                 />
               </Field>
@@ -126,6 +164,7 @@ export function SettingsPanel({
                   type="text"
                   value={settings.titlePage.author}
                   onChange={(e) => updateTitle('author', e.target.value)}
+                  placeholder={detected.author}
                   className="input-field"
                 />
               </Field>
@@ -150,7 +189,7 @@ export function SettingsPanel({
               <Field label="Synopsis (for submission package)">
                 <textarea
                   value={settings.synopsis}
-                  onChange={(e) => update('synopsis', e.target.value)}
+                  onChange={(e) => onChange({ ...settings, synopsis: e.target.value })}
                   rows={4}
                   className="input-field resize-none"
                   placeholder="Brief plot summary for agents and theatres"
@@ -181,68 +220,22 @@ export function SettingsPanel({
             <h3 className="mb-4 text-sm font-semibold text-amber-400">Layout</h3>
             <div className="space-y-4">
               <Field label="Font Size (pt)">
-                <input
-                  type="number"
-                  min={10}
-                  max={14}
-                  value={settings.fontSize}
-                  onChange={(e) => update('fontSize', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={10} max={14} step={1} value={settings.fontSize} onChange={(v) => update('fontSize', v)} />
               </Field>
               <Field label="Character Indent (in)">
-                <input
-                  type="number"
-                  min={2}
-                  max={5}
-                  step={0.5}
-                  value={settings.characterIndent}
-                  onChange={(e) => update('characterIndent', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={2} max={5} step={0.5} value={settings.characterIndent} onChange={(v) => update('characterIndent', v)} />
               </Field>
               <Field label="Dialogue Indent (in)">
-                <input
-                  type="number"
-                  min={1}
-                  max={4}
-                  step={0.5}
-                  value={settings.dialogueIndent}
-                  onChange={(e) => update('dialogueIndent', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={1} max={4} step={0.5} value={settings.dialogueIndent} onChange={(v) => update('dialogueIndent', v)} />
               </Field>
               <Field label="Parenthetical Indent (in)">
-                <input
-                  type="number"
-                  min={1}
-                  max={4}
-                  step={0.5}
-                  value={settings.parentheticalIndent}
-                  onChange={(e) => update('parentheticalIndent', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={1} max={4} step={0.5} value={settings.parentheticalIndent} onChange={(v) => update('parentheticalIndent', v)} />
               </Field>
               <Field label="Stage Direction Indent (in)">
-                <input
-                  type="number"
-                  min={1}
-                  max={4}
-                  step={0.5}
-                  value={settings.stageDirectionIndent}
-                  onChange={(e) => update('stageDirectionIndent', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={1} max={4} step={0.5} value={settings.stageDirectionIndent} onChange={(v) => update('stageDirectionIndent', v)} />
               </Field>
               <Field label="Lines Per Page">
-                <input
-                  type="number"
-                  min={40}
-                  max={60}
-                  value={settings.linesPerPage}
-                  onChange={(e) => update('linesPerPage', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={40} max={60} step={1} value={settings.linesPerPage} onChange={(v) => update('linesPerPage', v)} />
               </Field>
               <Field label="Act / Scene Number Style">
                 <select
@@ -298,48 +291,16 @@ export function SettingsPanel({
             <h3 className="mb-4 text-sm font-semibold text-amber-400">Page Margins (in)</h3>
             <div className="grid grid-cols-2 gap-4">
               <Field label="Left">
-                <input
-                  type="number"
-                  min={1}
-                  max={2.5}
-                  step={0.25}
-                  value={settings.marginLeft}
-                  onChange={(e) => update('marginLeft', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={1} max={2.5} step={0.25} value={settings.marginLeft} onChange={(v) => update('marginLeft', v)} />
               </Field>
               <Field label="Right">
-                <input
-                  type="number"
-                  min={0.5}
-                  max={2}
-                  step={0.25}
-                  value={settings.marginRight}
-                  onChange={(e) => update('marginRight', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={0.5} max={2} step={0.25} value={settings.marginRight} onChange={(v) => update('marginRight', v)} />
               </Field>
               <Field label="Top">
-                <input
-                  type="number"
-                  min={0.5}
-                  max={2}
-                  step={0.25}
-                  value={settings.marginTop}
-                  onChange={(e) => update('marginTop', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={0.5} max={2} step={0.25} value={settings.marginTop} onChange={(v) => update('marginTop', v)} />
               </Field>
               <Field label="Bottom">
-                <input
-                  type="number"
-                  min={0.5}
-                  max={2}
-                  step={0.25}
-                  value={settings.marginBottom}
-                  onChange={(e) => update('marginBottom', Number(e.target.value))}
-                  className="input-field"
-                />
+                <NumberInput min={0.5} max={2} step={0.25} value={settings.marginBottom} onChange={(v) => update('marginBottom', v)} />
               </Field>
             </div>
           </section>

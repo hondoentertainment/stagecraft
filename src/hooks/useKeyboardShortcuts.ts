@@ -12,13 +12,15 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
       const mod = e.ctrlKey || e.metaKey
       if (!mod) return
 
-      if (e.key === 's') {
+      // With Shift held the browser reports a capital letter.
+      const key = e.key.toLowerCase()
+      if (key === 's' && !e.shiftKey) {
         e.preventDefault()
         handlers.onSave?.()
-      } else if (e.key === 'p') {
+      } else if (key === 'p' && !e.shiftKey) {
         e.preventDefault()
         handlers.onPrint?.()
-      } else if (e.key === 'c' && (e.shiftKey)) {
+      } else if (key === 'c' && e.shiftKey) {
         e.preventDefault()
         handlers.onCopy?.()
       }
