@@ -100,7 +100,17 @@ describe('PDF', () => {
 
   it('handles an empty script', async () => {
     const settings = { ...DEFAULT_SETTINGS, showTitlePage: false }
-    expect((await readPdf((await buildScriptPdf(formatScript('', settings))).blob)).pageCount).toBe(1)
+    for (const raw of ['', '   \n\n', '\n']) {
+      const script = formatScript(raw, settings)
+      const pdf = await readPdf((await buildScriptPdf(script)).blob)
+      expect(script.pageCount).toBe(1)
+      expect(script.pages).toEqual([{ kind: 'script', number: settings.pageNumberStartsAt, lines: [] }])
+      expect(pdf.pageCount).toBe(script.pageCount)
+      expect(pdf.runs).toEqual([])
+    }
+    const withTitle = formatScript('', DEFAULT_SETTINGS)
+    expect(withTitle.pages.map((page) => page.kind)).toEqual(['title'])
+    expect((await readPdf((await buildScriptPdf(withTitle)).blob)).pageCount).toBe(1)
   })
 })
 
@@ -117,6 +127,19 @@ describe('round trips', () => {
     const back = await reimport(scriptToFdx(original), 'play.fdx')
     expect(essence(back)).toEqual(essence(original))
     expect(back.titlePage).toMatchObject({ title: 'The Long Night', author: 'Jane Morrison' })
+  })
+
+  it.each(['A Comedy', 'A COMEDY'])('Final Draft restores an authorless subtitle: %s', async (subtitle) => {
+    const settings = { ...DEFAULT_SETTINGS, titlePage: {
+      ...DEFAULT_SETTINGS.titlePage, title: 'NIGHT', subtitle, contact: 'Agent\n555-0100', copyright: '© 2026',
+    } }
+    const script = formatScript('ACT ONE\n\nANNA\nHello.', settings)
+    const result = await importScriptFile(new File([scriptToFdx(script)], 'play.fdx'))
+    if (!('text' in result)) throw new Error(result.message)
+    const back = formatScript(result.text, DEFAULT_SETTINGS, result.typeOverrides)
+    expect(back.titlePage).toMatchObject({ title: 'NIGHT', subtitle, author: '' })
+    expect(result.titlePage).toMatchObject({ title: 'NIGHT', subtitle, contact: 'Agent\n555-0100', copyright: '© 2026' })
+    expect(back.body.filter((e) => e.type !== 'blank').map((e) => e.type)).toEqual(['act', 'character', 'dialogue'])
   })
 
   it('Word', async () => {

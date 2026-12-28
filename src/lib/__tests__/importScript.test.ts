@@ -3,9 +3,10 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Document, Packer, Paragraph } from 'docx'
 import { describe, expect, it } from 'vitest'
 import { formatScript } from '../formatter'
-import { fdxToRaw, importScriptFile, wordParagraphsToText } from '../importScript'
+import { fdxToRaw, importScriptFile, wordParagraphsToScript, wordParagraphsToText } from '../importScript'
 
 async function importFixture(name: string) {
   const path = join(process.cwd(), 'src/lib/__tests__/fixtures', name)
@@ -45,6 +46,11 @@ describe('importScriptFile', () => {
 })
 
 describe('Final Draft import', () => {
+  it('does not guess a subtitle from an unmarked external FDX footer', () => {
+    const raw = fdxToRaw('<FinalDraft><TitlePage><Content><Paragraph><Text>Night</Text></Paragraph><Paragraph><Text>Agent name</Text></Paragraph></Content></TitlePage><Content><Paragraph Type="Character"><Text>Anna</Text></Paragraph><Paragraph Type="Dialogue"><Text>Hello.</Text></Paragraph></Content></FinalDraft>')
+    expect(raw).toBe('Night\n\nANNA\nHello.')
+  })
+
   it('keeps action after dialogue out of the speech', () => {
     const raw = fdxToRaw(`<FinalDraft><Content>
       <Paragraph Type="Character"><Text>Anna</Text></Paragraph>
@@ -61,6 +67,43 @@ describe('Word import', () => {
   it('handles speeches separated by empty paragraphs', () => {
     const text = wordParagraphsToText([p('MARCUS'), p('Hello.'), p(''), p('ANNA'), p('Hi.'), p(''), p('She leaves.')])
     expect(types(text)).toEqual(['character', 'dialogue', 'character', 'dialogue', 'stage_direction'])
+  })
+
+  it('preserves consecutive equal-indent shouts and the next speaker', () => {
+    const result = wordParagraphsToScript([p(''), p('BEN'), p('STOP'), p('WAIT'), p('ANNA'), p('Why?')])
+    expect(result.text).toBe('BEN\nSTOP\nWAIT\n\nANNA\nWhy?')
+    expect(result.typeOverrides).toEqual({ 2: 'dialogue', 3: 'dialogue' })
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nWAIT', 'Why?'])
+  })
+
+  it('passes dialogue corrections through a real DOCX import', async () => {
+    const buffer = await Packer.toArrayBuffer(new Document({ sections: [{
+      children: ['BEN', 'STOP', 'WAIT', 'ANNA', 'Why?'].map((text) => new Paragraph(text)),
+    }] }))
+    const result = await importScriptFile(new File([buffer], 'shouts.docx'))
+    if (!('text' in result)) throw new Error(result.message)
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nWAIT', 'Why?'])
+  })
+
+  it('keeps a repeated identical shout before ordinary dialogue', () => {
+    const result = wordParagraphsToScript([p('BEN'), p('STOP'), p('STOP'), p('Listen.'), p('ANNA'), p('Why?')])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nSTOP\nListen.', 'Why?'])
+  })
+
+  it('keeps an explicitly styled shout before ordinary dialogue at the same indent', () => {
+    const result = wordParagraphsToScript([
+      { ...p('Ben'), styleName: 'Character' }, p('STOP'), { ...p('WAIT'), styleName: 'Dialogue' }, p('Listen to me.'),
+      { ...p('Anna'), styleName: 'Character' }, p('Why?'),
+    ])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nWAIT\nListen to me.', 'Why?'])
   })
 
   it('handles scripts spaced by indents and italics instead', () => {

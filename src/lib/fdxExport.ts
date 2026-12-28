@@ -12,8 +12,9 @@ function escapeXml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
-function paragraph(type: string, text: string): string {
-  return `    <Paragraph Type="${type}"><Text>${escapeXml(text)}</Text></Paragraph>`
+function paragraph(type: string, text: string, alignment?: 'Center' | 'Left' | 'Right'): string {
+  const align = alignment ? ` Alignment="${alignment}"` : ''
+  return `    <Paragraph Type="${type}"${align}><Text>${escapeXml(text)}</Text></Paragraph>`
 }
 
 function dialogueLine(line: string): string {
@@ -67,7 +68,12 @@ export function scriptToFdx(script: FormattedScript): string {
     block.kind === 'speech' ? speechToFdx(block) : elementToFdx(block.element, script),
   )
   const { title, subtitle, author, contact, copyright } = script.titlePage
-  const front = [title, subtitle, author && `by ${author}`, ...contact.split('\n'), ...copyright.split('\n')]
+  // Center the title block, distinguish it from the footer even without a byline.
+  const front = [
+    ...[title, subtitle, author && `by ${author}`].filter((t) => t.trim()).map((t) => paragraph('General', t, 'Center')),
+    ...contact.split('\n').filter((t) => t.trim()).map((t) => paragraph('General', t, 'Right')),
+    ...copyright.split('\n').filter((t) => t.trim()).map((t) => paragraph('General', t, 'Left')),
+  ]
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <FinalDraft DocumentType="Script" Template="No" Version="1">
@@ -76,7 +82,7 @@ ${paragraphs.join('\n')}
   </Content>
   <TitlePage>
     <Content>
-${front.filter((t) => t.trim()).map((t) => paragraph('General', t)).join('\n')}
+${front.join('\n')}
     </Content>
   </TitlePage>
 </FinalDraft>`

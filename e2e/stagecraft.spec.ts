@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { PDFDocument } from 'pdf-lib'
+import { Document, Packer, Paragraph } from 'docx'
 import { expect, test, type Page } from '@playwright/test'
 
 async function open(page: Page, path = '/') {
@@ -67,6 +68,40 @@ test('the PDF and the printout have the pages the preview shows', async ({ page 
   expect(pdf.getPageCount()).toBe(shown)
   const printed = await PDFDocument.load(await page.pdf({ preferCSSPageSize: true }))
   expect(printed.getPageCount()).toBe(shown)
+})
+
+test('an empty script has one blank sheet in preview, PDF and print', async ({ page }) => {
+  await open(page)
+  await editor(page).fill('')
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click()
+  await page.getByLabel('Include title page').uncheck()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(pages(page).locator('.sheet')).toHaveCount(1)
+  await expect(pages(page).locator('.sheet .line')).toHaveCount(0)
+  const pdf = await PDFDocument.load(await readFile(await (await exportAs(page, '.pdf')).path()))
+  expect(pdf.getPageCount()).toBe(1)
+  const printed = await PDFDocument.load(await page.pdf({ preferCSSPageSize: true }))
+  expect(printed.getPageCount()).toBe(1)
+})
+
+test('imports repeated same-indent Word shouts without inventing speakers', async ({ page }) => {
+  await open(page)
+  const buffer = await Packer.toBuffer(new Document({ sections: [{
+    children: ['BEN', 'STOP', 'WAIT', 'ANNA', 'Why?'].map((text) => new Paragraph(text)),
+  }] }))
+  await page.locator('input[type=file]').setInputFiles({ name: 'shouts.docx', mimeType: 'application/octet-stream', buffer })
+  await expect(pages(page).locator('.script-page .line.dialogue').filter({ hasText: /^WAIT$/ })).toBeAttached()
+  await expect(pages(page).locator('.script-page .line.character')).toHaveCount(2)
+  await page.reload()
+  await expect(pages(page).locator('.script-page .line.dialogue').filter({ hasText: /^WAIT$/ })).toBeAttached()
+})
+
+test('imports an uppercase Final Draft subtitle without an author', async ({ page }) => {
+  await open(page)
+  const xml = '<FinalDraft><TitlePage><Content><Paragraph Type="General" Alignment="Center"><Text>NIGHT</Text></Paragraph><Paragraph Type="General" Alignment="Center"><Text>A COMEDY</Text></Paragraph><Paragraph Type="General" Alignment="Right"><Text>Agent</Text></Paragraph></Content></TitlePage><Content><Paragraph Type="Character"><Text>ANNA</Text></Paragraph><Paragraph Type="Dialogue"><Text>Hello.</Text></Paragraph></Content></FinalDraft>'
+  await page.locator('input[type=file]').setInputFiles({ name: 'night.fdx', mimeType: 'application/xml', buffer: Buffer.from(xml) })
+  await expect(pages(page).locator('.title-page').getByText('A COMEDY', { exact: true })).toBeVisible()
+  await expect(pages(page).locator('.script-page .line.character')).toHaveText('ANNA')
 })
 
 test('imports a Word file it exported, and can undo', async ({ page }) => {

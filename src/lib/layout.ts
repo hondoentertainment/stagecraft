@@ -392,6 +392,8 @@ export function layoutPages(input: {
       lines,
     })
   })
+  // An empty manuscript still occupies one physical sheet (PDF and print require it).
+  if (!pages.length) pages.push({ kind: 'script', number: settings.pageNumberStartsAt, lines: [] })
   return pages
 }
 

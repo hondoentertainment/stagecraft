@@ -213,19 +213,19 @@ export default function App() {
   }
 
   const handleImport = (result: ImportResult) => {
-    const hasTitle = parseScript(result.text).some((e) => e.type === 'title')
+    const hasTitle = parseScript(result.text, result.typeOverrides).some((e) => e.type === 'title')
     replaceScript(
       {
         rawScript: result.text,
-        typeOverrides: {},
+        typeOverrides: result.typeOverrides ?? {},
         castMetadata: {},
         settings: {
           ...state.settings,
           synopsis: '',
           titlePage: {
-            title: hasTitle ? '' : deriveTitleFromImport(result.filename),
-            subtitle: '',
-            author: '',
+            title: result.titlePage?.title ?? (hasTitle ? '' : deriveTitleFromImport(result.filename)),
+            subtitle: result.titlePage?.subtitle ?? '',
+            author: result.titlePage?.author ?? '',
             contact: result.titlePage?.contact ?? state.settings.titlePage.contact,
             copyright: result.titlePage?.copyright ?? '',
           },
