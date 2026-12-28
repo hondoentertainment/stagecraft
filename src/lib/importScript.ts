@@ -77,6 +77,7 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
   let speaking = false
   let lastDialogueCue: string | null = null
   let parentheticalBeforeDialogue = false
+  let spacingAfterParenthetical = false
 
   const isCharacterStyle = (p?: WordParagraph) => /^(?:character|character cue|speaker)$/i.test(p?.styleName ?? '')
   const isDialogueStyle = (p?: WordParagraph) => /^(?:dialogue|speech)$/i.test(p?.styleName ?? '')
@@ -100,7 +101,10 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
     if (!line) {
       // Empty paragraphs after a cue or inside a shouted speech are spacing.
       if (speaking && (dialogueIndent === null ||
-        (lastDialogueCue !== null && looksLikeSpeech(next)))) continue
+        (lastDialogueCue !== null && looksLikeSpeech(next)))) {
+        if (parentheticalBeforeDialogue && dialogueIndent === null) spacingAfterParenthetical = true
+        continue
+      }
       lines.push('')
       speaking = false
       continue
@@ -108,9 +112,11 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
     const bracketed = /^\(/.test(line)
     const characterStyle = isCharacterStyle(paragraph)
     const dialogueStyle = isDialogueStyle(paragraph)
+    // Without a separator or a known/styled name, capitals after a parenthetical
+    // are as likely to be the first shouted dialogue as a new character.
     const cueAfterParenthetical = parentheticalBeforeDialogue &&
-      (speakers.has(line) || looksLikeSpeech(next) || looksLikeCue(next))
-    // A cue after a standalone parenthetical may be a new speaker.
+      (speakers.has(line) || (spacingAfterParenthetical && looksLikeSpeech(next)))
+    // Prefer the existing speaker for ambiguous contiguous uppercase lines.
     const underCue = speaking && dialogueIndent === null && !cueAfterParenthetical
     const atDialogue = speaking && indent !== cueIndent && (dialogueIndent ?? indent) === indent
     // Same-indent uppercase text is ambiguous. A following ordinary line is
@@ -133,10 +139,14 @@ export function wordParagraphsToScript(paragraphs: WordParagraph[]): ImportedTex
       cueIndent = indent
       lastDialogueCue = null
       parentheticalBeforeDialogue = false
+      spacingAfterParenthetical = false
       continue
     }
     if (!speaking || bracketed) {
-      if (speaking && bracketed && dialogueIndent === null) parentheticalBeforeDialogue = true
+      if (speaking && bracketed && dialogueIndent === null) {
+        parentheticalBeforeDialogue = true
+        spacingAfterParenthetical = false
+      }
       lines.push(...text.split('\n').map((l) => l.trim()))
       continue
     }

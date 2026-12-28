@@ -122,13 +122,24 @@ describe('Word import', () => {
     expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nListen.', 'Why?'])
   })
 
-  it('recognizes a new cue after a parenthetical and blank spacing', () => {
-    for (const gap of [[], [p('')]]) {
-      const result = wordParagraphsToScript([p('BEN'), p('(rising)'), ...gap, p('ANNA'), p('Why?')])
-      const script = formatScript(result.text, undefined, result.typeOverrides)
-      expect(script.characterNames).toEqual(['BEN', 'ANNA'])
-      expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['Why?'])
-    }
+  it('recognizes a separated new cue after a parenthetical', () => {
+    const result = wordParagraphsToScript([p('BEN'), p('(rising)'), p(''), p('ANNA'), p('Why?')])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['Why?'])
+  })
+
+  it('recognizes a known cue after a parenthetical without a separator', () => {
+    const result = wordParagraphsToScript([p('ANNA'), p('Hello.'), p('BEN'), p('(rising)'), p('ANNA'), p('Why?')])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.body.filter((e) => e.type === 'character').map((e) => e.text)).toEqual(['ANNA', 'BEN', 'ANNA'])
+  })
+
+  it('keeps an unmarked shout directly after a parenthetical with its speaker', () => {
+    const result = wordParagraphsToScript([p('BEN'), p('(rising)'), p('STOP'), p('Listen.'), p('ANNA'), p('Why?')])
+    const script = formatScript(result.text, undefined, result.typeOverrides)
+    expect(script.characterNames).toEqual(['BEN', 'ANNA'])
+    expect(script.body.filter((e) => e.type === 'dialogue').map((e) => e.text)).toEqual(['STOP\nListen.', 'Why?'])
   })
 
   it('keeps inline directions on explicitly styled cues', () => {
