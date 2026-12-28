@@ -1,4 +1,5 @@
-import type { CastMetadata, FormatSettings, TypeOverrides } from '../types/script'
+import type { CastMetadata, FormatSettings, ScriptState, TypeOverrides } from '../types/script'
+import { sanitizeScriptState } from './settings'
 
 export interface SharePayload {
   v: 1
@@ -34,7 +35,8 @@ export async function encodeShareLink(payload: SharePayload): Promise<string> {
   return `#s=${toBase64Url(bytes)}`
 }
 
-export async function decodeShareLink(hash: string): Promise<SharePayload | null> {
+/** Links can be edited by anyone, so nothing in one is used without being checked. */
+export async function decodeShareLink(hash: string): Promise<ScriptState | null> {
   const match = hash.match(/^#s=(.+)$/)
   if (!match) return null
   try {
@@ -49,8 +51,8 @@ export async function decodeShareLink(hash: string): Promise<SharePayload | null
     }
     const json = new TextDecoder().decode(bytes)
     const payload = JSON.parse(json) as SharePayload
-    if (payload.v !== 1 || typeof payload.script !== 'string') return null
-    return payload
+    if (payload.v !== 1) return null
+    return sanitizeScriptState({ ...payload, rawScript: payload.script })
   } catch {
     return null
   }

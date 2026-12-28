@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS, SAMPLE_SCRIPT } from '../../types/script'
+import { SAMPLE_SCRIPT } from '../../types/script'
 import { formatScript } from '../formatter'
-import { generateScriptReport } from '../reports'
+import { generateScriptReport, sceneLabel } from '../reports'
 
 describe('generateScriptReport', () => {
-  it('generates character and scene reports', () => {
-    const formatted = formatScript(SAMPLE_SCRIPT, DEFAULT_SETTINGS)
-    const report = generateScriptReport(formatted.elements, DEFAULT_SETTINGS)
+  it('counts a combined act and scene heading as one scene', () => {
+    const report = generateScriptReport(formatScript(SAMPLE_SCRIPT))
+    expect(report.scenes.map(sceneLabel)).toEqual(['ACT I — SCENE I'])
+    expect(report.scenes[0]).toMatchObject({
+      setting: expect.stringContaining('subway platform'),
+      characters: ['MARCUS', 'VOICE'],
+    })
+    expect(report.characters).toEqual([
+      { name: 'MARCUS', lineCount: 2, wordCount: 10 },
+      { name: 'VOICE', lineCount: 1, wordCount: 5 },
+    ])
+  })
 
-    expect(report.characters.length).toBeGreaterThan(0)
-    expect(report.scenes.length).toBeGreaterThan(0)
-    expect(report.pageCount).toBeGreaterThan(0)
-    expect(report.characters.some((c) => c.name === 'MARCUS')).toBe(true)
+  it('credits both people in simultaneous speeches', () => {
+    const report = generateScriptReport(formatScript('ACT 1\n\nANNA\nOne two.\n\nBEN ^\nThree.'))
+    expect(report.characters.map((c) => [c.name, c.wordCount])).toEqual([['ANNA', 2], ['BEN', 1]])
   })
 })

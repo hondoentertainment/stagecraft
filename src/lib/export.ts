@@ -1,39 +1,32 @@
-import type { FormatSettings } from '../types/script'
+import type { FormattedScript } from './formatter'
 
-export function downloadBlob(
-  content: Blob,
-  filename: string,
-  mimeType?: string,
-): void {
-  const blob =
-    mimeType && content.type !== mimeType
-      ? new Blob([content], { type: mimeType })
-      : content
+export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = filename
   anchor.click()
-  URL.revokeObjectURL(url)
+  // Safari can still be reading the blob when click() returns.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
 export function downloadText(content: string, filename: string): void {
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(new Blob([content], { type: 'text/plain;charset=utf-8' }), filename)
 }
 
 export function sanitizeFilename(title: string): string {
   return (
     title
+      .normalize('NFKD')
+      .replace(/\p{M}/gu, '')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/[^\p{L}\p{N}]+/gu, '-')
       .replace(/^-|-$/g, '') || 'play-script'
   )
+}
+
+export function exportFilename(script: FormattedScript): string {
+  return sanitizeFilename(script.titlePage.title)
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -43,12 +36,4 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     return false
   }
-}
-
-export function printScript(settings: FormatSettings): void {
-  document.documentElement.style.setProperty(
-    '--script-font-size',
-    `${settings.fontSize}pt`,
-  )
-  window.print()
 }

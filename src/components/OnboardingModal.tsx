@@ -1,13 +1,13 @@
+import { useCallback } from 'react'
 import { useModal } from '../hooks/useModal'
 import { applyPreset } from '../lib/presets'
 import { markOnboardingComplete } from '../lib/storage'
 import type { FormatSettings } from '../types/script'
-import { SAMPLE_SCRIPT } from '../types/script'
 
 interface OnboardingModalProps {
   open: boolean
   currentSettings: FormatSettings
-  onApply: (settings: FormatSettings, script: string) => void
+  onApply: (settings: FormatSettings) => void
   onClose: () => void
 }
 
@@ -17,18 +17,18 @@ export function OnboardingModal({
   onApply,
   onClose,
 }: OnboardingModalProps) {
-  const panelRef = useModal<HTMLDivElement>(open, onClose)
+  const handleDismiss = useCallback(() => {
+    markOnboardingComplete()
+    onClose()
+  }, [onClose])
+
+  const panelRef = useModal<HTMLDivElement>(open, handleDismiss)
 
   if (!open) return null
 
   const handleFormat = () => {
     markOnboardingComplete()
-    onApply(applyPreset('dramatists-guild', currentSettings), SAMPLE_SCRIPT)
-    onClose()
-  }
-
-  const handleDismiss = () => {
-    markOnboardingComplete()
+    onApply(applyPreset('dramatists-guild', currentSettings))
     onClose()
   }
 

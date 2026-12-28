@@ -1,71 +1,74 @@
-import type { CastMember, CastMetadata } from '../types/script'
+import type { CastMember, CastMetadata, ScriptElement } from '../types/script'
+import { baseName } from './names'
 
-export function normalizeCastKey(name: string): string {
-  return name.replace(/\s*\([^)]*\)/g, '').trim().toUpperCase()
+export const normalizeCastKey = baseName
+
+const AGE = /^(?:(?:early|mid|late|any)[\s-]+)?(?:\d{1,3}s?(?:\s*[-–]\s*\d{1,3}s?)?|age|teens?)(?:\s+years?\s+old)?$/i
+const GENDER = /^(?:m|f|nb|male|female|man|woman|non-?binary|any gender)$/i
+
+/** Reads one line of a cast list: `MARCUS, 30s, a driver` or `ANNA (40s, F) — a nurse`. */
+export function parseCastEntry(line: string): CastMember | null {
+  const match = line
+    .trim()
+    .match(/^(\p{Lu}[^,:(—–]*?)(?:\s*\(([^)]*)\))?(?:\s*[,:—–]\s*|\s+-+\s+|\s*\.{2,}\s*|\t+|\s{2,}|$)(.*)$/u)
+  if (!match || match[1].length > 40) return null
+
+  const member: CastMember = {
+    name: match[1].trim().toUpperCase(),
+    age: '',
+    gender: '',
+    description: '',
+  }
+  const take = (part: string): boolean => {
+    if (!member.age && AGE.test(part)) member.age = part
+    else if (!member.gender && GENDER.test(part)) member.gender = part
+    else return false
+    return true
+  }
+
+  const inParens = (match[2] ?? '').split(',').map((p) => p.trim()).filter(Boolean)
+  const leftovers = inParens.filter((part) => !take(part))
+  const rest = match[3].replace(/^[—–-]\s*/, '').split(',').map((p) => p.trim())
+  while (rest.length && take(rest[0])) rest.shift()
+  member.description = [...leftovers, ...rest].filter(Boolean).join(', ')
+  return member
 }
 
+/** Cast members listed in the script itself, in the order the writer gave them. */
+export function collectListedCast(elements: ScriptElement[]): CastMember[] {
+  return elements
+    .filter((el) => el.type === 'cast_entry')
+    .map((el) => parseCastEntry(el.text))
+    .filter((m): m is CastMember => m !== null)
+}
+
+/**
+ * Cast page members: the script's own list first, then speaking characters in order
+ * of appearance. Details typed in the Cast panel win over the script's list.
+ */
 export function mergeCastWithDetected(
   characterNames: string[],
   metadata: CastMetadata,
+  listed: CastMember[] = [],
 ): CastMember[] {
-  const merged: CastMember[] = []
-  const seen = new Set<string>()
-
-  for (const name of characterNames.sort()) {
+  const merged = new Map<string, CastMember>()
+  for (const member of listed) merged.set(member.name, member)
+  for (const name of characterNames) {
     const key = normalizeCastKey(name)
-    if (seen.has(key)) continue
-    seen.add(key)
-    const existing = metadata[key]
-    merged.push(
-      existing ?? {
-        name: key,
-        age: '',
-        gender: '',
-        description: '',
-      },
-    )
+    if (!merged.has(key)) {
+      merged.set(key, { name: key, age: '', gender: '', description: '' })
+    }
   }
-
-  return merged
+  return [...merged.values()].map((member) => ({ ...member, ...metadata[member.name] }))
 }
 
 export function formatCastEntry(member: CastMember): string {
-  const parts: string[] = [member.name]
-  const meta: string[] = []
-  if (member.age) meta.push(member.age)
-  if (member.gender) meta.push(member.gender)
-  if (meta.length) parts.push(`(${meta.join(', ')})`)
-  if (member.description) parts.push(`— ${member.description}`)
-  return parts.join(' ')
-}
-
-export function formatCastPagePlain(members: CastMember[], marginLeft = 1.5): string[] {
-  const pad = ' '.repeat(Math.round(marginLeft * 10))
-  const lines = ['', '          CAST OF CHARACTERS', '', '']
-  for (const member of members) {
-    lines.push(pad + formatCastEntry(member))
-  }
-  lines.push('', '')
-  return lines
-}
-
-export function formatCastPageHtml(members: CastMember[]): string {
-  const items = members
-    .map((m) => {
-      const meta = [m.age, m.gender].filter(Boolean).join(', ')
-      const metaHtml = meta ? ` <span class="cast-meta">(${meta})</span>` : ''
-      const descHtml = m.description
-        ? `<span class="cast-desc"> — ${escapeHtml(m.description)}</span>`
-        : ''
-      return `<li><strong>${escapeHtml(m.name)}</strong>${metaHtml}${descHtml}</li>`
-    })
-    .join('')
-  return `<div class="cast-page"><h2>Cast of Characters</h2><ul>${items}</ul></div>`
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
+  const meta = [member.age, member.gender].filter(Boolean).join(', ')
+  return [
+    member.name,
+    meta ? `(${meta})` : '',
+    member.description ? `— ${member.description}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 }

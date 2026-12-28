@@ -26,13 +26,3 @@ export const DRAMATISTS_GUILD_SPEC: Partial<FormatSettings> = {
   pageNumberStartsAt: 1,
 }
 
-/** Usable text width: page width minus left/right indents for stage directions. */
-export function stageDirectionMaxWidth(settings: FormatSettings): string {
-  const width = 8.5 - settings.stageDirectionIndent - settings.marginRight
-  return `${width}in`
-}
-
-export function dialogueMaxWidth(settings: FormatSettings): string {
-  const width = 8.5 - settings.dialogueIndent - settings.marginRight
-  return `${width}in`
-}

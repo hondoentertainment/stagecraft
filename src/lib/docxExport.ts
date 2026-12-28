@@ -1,466 +1,252 @@
 import {
   AlignmentType,
+  BorderStyle,
   Document,
-  Footer,
   Header,
+  LineRuleType,
   Packer,
-  PageBreak,
   PageNumber,
   Paragraph,
+  Tab,
+  Table,
+  TableCell,
+  TableRow,
+  TabStopType,
   TextRun,
+  WidthType,
   convertInchesToTwip,
+  type IParagraphOptions,
 } from 'docx'
-import type { CastMetadata, FormatSettings, ScriptElement } from '../types/script'
-import { DEFAULT_SETTINGS } from '../types/script'
-import { formatCastEntry, mergeCastWithDetected } from './castPage'
-import {
-  collectCharacterNames,
-  formatNumber,
-  formatStageDirection,
-  getScriptSections,
-} from './formatter'
-import { downloadBlob, sanitizeFilename } from './export'
+import { formatCastEntry } from './castPage'
+import { downloadBlob, exportFilename } from './export'
+import type { FormattedScript } from './formatter'
+import { directionText, dualColumns, headingLabel, PAGE_HEIGHT, PAGE_WIDTH } from './layout'
+import { groupSpeeches, type ScriptBlock, type Speech } from './speeches'
 
 const SCRIPT_FONT = 'Courier New'
+const inch = convertInchesToTwip
+const NO_BORDER = { style: BorderStyle.NONE, size: 0, color: 'auto' }
 
-const STYLE_NAMES: Record<string, string> = {
-  character: 'Character',
-  dialogue: 'Dialogue',
-  parenthetical: 'Parenthetical',
-  direction: 'StageDirection',
+interface RunStyle {
+  bold?: boolean
+  italics?: boolean
 }
 
-function ptToHalfPoints(pt: number): number {
-  return pt * 2
-}
+/** Builds Word paragraphs. Word does its own line and page breaking, so text stays editable. */
+class DocxWriter {
+  private readonly script: FormattedScript
 
-function scriptRun(
-  text: string,
-  settings: FormatSettings,
-  opts: { bold?: boolean; italics?: boolean; style?: string } = {},
-): TextRun {
-  return new TextRun({
-    text,
-    font: SCRIPT_FONT,
-    size: ptToHalfPoints(settings.fontSize),
-    bold: opts.bold,
-    italics: opts.italics,
-    style: opts.style,
-  })
-}
-
-function emptyLine(settings: FormatSettings): Paragraph {
-  return new Paragraph({
-    children: [scriptRun('', settings)],
-    spacing: { after: 120 },
-  })
-}
-
-function buildTitlePageParagraphs(settings: FormatSettings): Paragraph[] {
-  const { titlePage } = settings
-  const paragraphs: Paragraph[] = [
-    emptyLine(settings),
-    emptyLine(settings),
-    emptyLine(settings),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [
-        scriptRun(titlePage.title.toUpperCase(), settings, { bold: true }),
-      ],
-      spacing: { after: 200 },
-    }),
-  ]
-
-  if (titlePage.subtitle) {
-    paragraphs.push(
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        children: [scriptRun(titlePage.subtitle, settings, { italics: true })],
-        spacing: { after: 200 },
-      }),
-    )
+  constructor(script: FormattedScript) {
+    this.script = script
   }
 
-  paragraphs.push(emptyLine(settings), emptyLine(settings))
-
-  if (titlePage.author) {
-    paragraphs.push(
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        children: [scriptRun(`by ${titlePage.author}`, settings)],
-        spacing: { after: 200 },
-      }),
-    )
+  private get settings() {
+    return this.script.settings
   }
 
-  paragraphs.push(emptyLine(settings), emptyLine(settings), emptyLine(settings))
-
-  if (titlePage.copyright) {
-    paragraphs.push(
-      new Paragraph({
-        alignment: AlignmentType.LEFT,
-        children: [scriptRun(titlePage.copyright, settings)],
-        spacing: { after: 120 },
-      }),
-    )
+  run(text: string, style: RunStyle = {}): TextRun {
+    return new TextRun({ text, font: SCRIPT_FONT, size: this.settings.fontSize * 2, ...style })
   }
 
-  if (titlePage.contact) {
-    paragraphs.push(
-      new Paragraph({
-        alignment: AlignmentType.RIGHT,
-        children: [scriptRun(titlePage.contact, settings)],
-        spacing: { after: 200 },
-      }),
-    )
+  paragraph(text: string, style: RunStyle = {}, options: IParagraphOptions = {}): Paragraph {
+    return new Paragraph({
+      children: text ? [this.run(text, style)] : [this.run('')],
+      widowControl: true,
+      ...options,
+      spacing: { line: this.settings.fontSize * 20, lineRule: LineRuleType.EXACT, ...options.spacing },
+    })
   }
 
-  paragraphs.push(
-    emptyLine(settings),
-    new Paragraph({
-      children: [new PageBreak()],
-    }),
-  )
-
-  return paragraphs
-}
-
-function buildCastPageParagraphs(
-  members: ReturnType<typeof mergeCastWithDetected>,
-  settings: FormatSettings,
-): Paragraph[] {
-  const paragraphs: Paragraph[] = [
-    emptyLine(settings),
-    emptyLine(settings),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [
-        scriptRun('CAST OF CHARACTERS', settings, { bold: true, italics: false }),
-      ],
-      spacing: { after: 300 },
-    }),
-  ]
-
-  for (const member of members) {
-    paragraphs.push(
-      new Paragraph({
-        indent: { left: convertInchesToTwip(settings.marginLeft) },
-        children: [scriptRun(formatCastEntry(member), settings)],
-        spacing: { after: 80 },
-      }),
-    )
+  blank(options: IParagraphOptions = {}): Paragraph {
+    return this.paragraph('', {}, options)
   }
 
-  paragraphs.push(
-    emptyLine(settings),
-    new Paragraph({ children: [new PageBreak()] }),
-  )
-
-  return paragraphs
-}
-
-function stageDirectionItalic(settings: FormatSettings): boolean {
-  return settings.stageDirectionStyle !== 'plain'
-}
-
-function elementToParagraphs(
-  el: ScriptElement,
-  settings: FormatSettings,
-  characterNames: string[] = [],
-): Paragraph[] {
-  const inch = convertInchesToTwip
-
-  const capitalizeDirection = (text: string) => {
-    let result = text
-    for (const name of characterNames) {
-      result = result.replace(new RegExp(`\\b${name}\\b`, 'gi'), name)
-    }
-    return result
+  /** Settings measure indents from the page edge; Word measures them from the margin. */
+  private indent(fromPageEdge: number): IParagraphOptions {
+    return { indent: { left: inch(Math.max(0, fromPageEdge - this.settings.marginLeft)) } }
   }
 
-  switch (el.type) {
-    case 'blank':
-      return [emptyLine(settings)]
-    case 'act':
+  private speech({ cue, parts }: Speech): (Paragraph | Table)[] {
+    const { settings } = this
+    const cueSpacing = settings.doubleSpaceAfterCharacter ? { after: settings.fontSize * 20 } : {}
+    const cueParagraph = (name: string, options: IParagraphOptions = {}) =>
+      this.paragraph(name.toUpperCase(), { bold: true }, { keepNext: true, spacing: cueSpacing, ...options })
+
+    if (cue.dualCharacter) {
+      const columns = dualColumns(settings)
+      const width = inch(columns.right - columns.left)
+      const cell = (name: string, lines: string[]) =>
+        new TableCell({
+          width: { size: width, type: WidthType.DXA },
+          margins: { right: inch(0.2) },
+          borders: { top: NO_BORDER, bottom: NO_BORDER, left: NO_BORDER, right: NO_BORDER },
+          children: [cueParagraph(name), ...lines.map((line) => this.paragraph(line))],
+        })
+      const mine = parts.flatMap((p) => (p.type === 'parenthetical' ? [`(${p.text})`] : p.text.split('\n')))
       return [
-        emptyLine(settings),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          children: [
-            scriptRun(
-              `ACT ${formatNumber(el.text, settings.actSceneStyle)}`,
-              settings,
-              { bold: true },
-            ),
-          ],
-          spacing: { before: 360, after: 240 },
-        }),
-        emptyLine(settings),
-      ]
-    case 'scene':
-      return [
-        emptyLine(settings),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          children: [
-            scriptRun(
-              `SCENE ${formatNumber(el.text, settings.actSceneStyle)}`,
-              settings,
-              { bold: true },
-            ),
-          ],
-          spacing: { before: 360, after: 240 },
-        }),
-        emptyLine(settings),
-      ]
-    case 'setting':
-      return [
-        new Paragraph({
-          indent: { left: inch(settings.stageDirectionIndent) },
-          children: [
-            scriptRun(
-              formatStageDirection(
-                capitalizeDirection(el.text),
-                settings.stageDirectionStyle,
-              ),
-              settings,
-              {
-                italics: stageDirectionItalic(settings),
-                style: STYLE_NAMES.direction,
-              },
-            ),
-          ],
-          spacing: { after: 200 },
-        }),
-      ]
-    case 'character': {
-      const paras: Paragraph[] = [
-        new Paragraph({
-          indent: { left: inch(settings.characterIndent) },
-          children: [
-            scriptRun(el.text.toUpperCase(), settings, {
-              bold: true,
-              style: STYLE_NAMES.character,
+        new Table({
+          width: { size: width * 2, type: WidthType.DXA },
+          columnWidths: [width, width],
+          indent: { size: inch(columns.left - settings.marginLeft), type: WidthType.DXA },
+          rows: [
+            new TableRow({
+              cantSplit: true,
+              children: [
+                cell(cue.text, mine),
+                cell(cue.dualCharacter, (cue.dualDialogue ?? '').split('\n').filter(Boolean)),
+              ],
             }),
           ],
-          spacing: {
-            before: 240,
-            after: settings.doubleSpaceAfterCharacter ? 120 : 0,
-          },
         }),
       ]
-      if (el.dualCharacter) {
-        paras.push(
-          new Paragraph({
-            indent: { left: inch(settings.characterIndent) },
-            children: [
-              scriptRun(el.dualCharacter.toUpperCase(), settings, {
-                bold: true,
-                style: STYLE_NAMES.character,
-              }),
-            ],
-            spacing: { after: settings.doubleSpaceAfterCharacter ? 120 : 0 },
-          }),
-        )
-      }
-      return paras
     }
-    case 'parenthetical':
-      return [
-        new Paragraph({
-          indent: { left: inch(settings.parentheticalIndent) },
-          children: [
-            scriptRun(`(${el.text})`, settings, {
-              italics: true,
-              style: STYLE_NAMES.parenthetical,
-            }),
-          ],
-          spacing: { after: 60 },
-        }),
-      ]
-    case 'dialogue': {
-      const paras = el.text.split('\n').map(
-        (line) =>
-          new Paragraph({
-            indent: { left: inch(settings.dialogueIndent) },
-            children: [
-              scriptRun(line, settings, { style: STYLE_NAMES.dialogue }),
-            ],
-            spacing: { after: 60 },
+
+    return [
+      cueParagraph(cue.text, this.indent(settings.characterIndent)),
+      ...parts.flatMap((part) =>
+        part.type === 'parenthetical'
+          ? [this.paragraph(`(${part.text})`, { italics: true }, { keepNext: true, ...this.indent(settings.parentheticalIndent) })]
+          : part.text.split('\n').map((line) => this.paragraph(line, {}, this.indent(settings.dialogueIndent))),
+      ),
+    ]
+  }
+
+  private block(block: ScriptBlock): (Paragraph | Table)[] {
+    if (block.kind === 'speech') return this.speech(block)
+    const { settings, characterNames } = this.script
+    const el = block.element
+    switch (el.type) {
+      case 'act':
+      case 'scene':
+        return [
+          this.paragraph(headingLabel(el.type, el.text, settings), { bold: true }, {
+            alignment: AlignmentType.CENTER,
+            keepNext: true,
           }),
-      )
-      if (el.dualDialogue) {
-        paras.push(
-          ...el.dualDialogue.split('\n').map(
-            (line) =>
-              new Paragraph({
-                indent: { left: inch(settings.dialogueIndent + 1) },
-                children: [
-                  scriptRun(line, settings, { style: STYLE_NAMES.dialogue }),
-                ],
-                spacing: { after: 60 },
-              }),
+        ]
+      case 'setting':
+      case 'stage_direction':
+        return [
+          this.paragraph(
+            directionText(el.text, settings, characterNames),
+            { italics: settings.stageDirectionStyle === 'italic' },
+            this.indent(settings.stageDirectionIndent),
           ),
-        )
-      }
-      return paras
-    }
-    case 'lyrics':
-      return el.text.split('\n').map(
-        (line) =>
-          new Paragraph({
-            indent: { left: inch(settings.dialogueIndent + 0.5) },
-            children: [
-              scriptRun(
-                settings.lyricsStyle === 'uppercase' ? line.toUpperCase() : line,
-                settings,
-                { bold: settings.lyricsStyle === 'uppercase' },
-              ),
-            ],
-            spacing: { after: 60 },
-          }),
-      )
-    case 'song_heading':
-      return [
-        emptyLine(settings),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          children: [
-            scriptRun(`"${el.text}"`, settings, { bold: true, italics: true }),
-          ],
-          spacing: { after: 200 },
-        }),
-      ]
-    case 'stage_direction':
-      return [
-        new Paragraph({
-          indent: { left: inch(settings.stageDirectionIndent) },
-          children: [
-            scriptRun(
-              formatStageDirection(
-                capitalizeDirection(el.text),
-                settings.stageDirectionStyle,
-              ),
-              settings,
-              {
-                italics: stageDirectionItalic(settings),
-                style: STYLE_NAMES.direction,
-              },
+        ]
+      case 'song_heading':
+        return [this.paragraph(`"${el.text}"`, { bold: true }, { alignment: AlignmentType.CENTER, keepNext: true })]
+      case 'lyrics':
+        return el.text
+          .split('\n')
+          .map((line) =>
+            this.paragraph(
+              settings.lyricsStyle === 'uppercase' ? line.toUpperCase() : line,
+              { bold: true },
+              this.indent(settings.dialogueIndent + 0.5),
             ),
-          ],
-          spacing: { after: 200 },
-        }),
-      ]
-    case 'transition':
-      return [
-        emptyLine(settings),
+          )
+      case 'transition':
+        return [this.paragraph(el.text.toUpperCase(), { bold: true }, { alignment: AlignmentType.RIGHT })]
+      case 'parenthetical':
+        return [this.paragraph(`(${el.text})`, { italics: true }, this.indent(settings.parentheticalIndent))]
+      default:
+        return el.text.split('\n').map((line) => this.paragraph(line, {}, this.indent(settings.dialogueIndent)))
+    }
+  }
+
+  body(): (Paragraph | Table)[] {
+    return groupSpeeches(this.script.body).flatMap((block, i) => [
+      ...(i ? [this.blank()] : []),
+      ...this.block(block),
+    ])
+  }
+
+  titlePage(): Paragraph[] {
+    const { titlePage } = this.script
+    const centered = { alignment: AlignmentType.CENTER }
+    const paragraphs = [
+      ...Array.from({ length: 16 }, () => this.blank()),
+      this.paragraph(titlePage.title.toUpperCase(), { bold: true }, centered),
+    ]
+    if (titlePage.subtitle) {
+      paragraphs.push(this.blank(), this.paragraph(titlePage.subtitle, { italics: true }, centered))
+    }
+    if (titlePage.author) {
+      paragraphs.push(this.blank(), this.blank(), this.paragraph(`by ${titlePage.author}`, {}, centered))
+    }
+    const foot = [
+      ...titlePage.copyright.split('\n').filter(Boolean).map((line) => this.paragraph(line)),
+      ...titlePage.contact
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => this.paragraph(line, {}, { alignment: AlignmentType.RIGHT })),
+    ]
+    if (foot.length) paragraphs.push(...Array.from({ length: 14 }, () => this.blank()), ...foot)
+    return paragraphs
+  }
+
+  castPage(pageBreakBefore: boolean): Paragraph[] {
+    return [
+      this.paragraph('CAST OF CHARACTERS', { bold: true }, { alignment: AlignmentType.CENTER, pageBreakBefore }),
+      this.blank(),
+      ...this.script.castMembers.flatMap((m) => [this.paragraph(formatCastEntry(m)), this.blank()]),
+    ]
+  }
+
+  header(): Header {
+    const { settings, titlePage } = this.script
+    const size = settings.fontSize * 2
+    return new Header({
+      children: [
         new Paragraph({
-          alignment: AlignmentType.RIGHT,
-          children: [scriptRun(el.text.toUpperCase(), settings, { bold: true })],
-          spacing: { before: 240, after: 240 },
+          tabStops: [
+            { type: TabStopType.RIGHT, position: inch(PAGE_WIDTH - settings.marginLeft - settings.marginRight) },
+          ],
+          children: [
+            new TextRun({ text: titlePage.title, font: SCRIPT_FONT, size, color: '666666' }),
+            new TextRun({ children: [new Tab(), PageNumber.CURRENT], font: SCRIPT_FONT, size }),
+          ],
         }),
-        emptyLine(settings),
-      ]
-    default:
-      return []
+      ],
+    })
   }
 }
 
-export async function buildScriptDocx(
-  raw: string,
-  settings: FormatSettings = DEFAULT_SETTINGS,
-  castMetadata: CastMetadata = {},
-): Promise<Blob> {
-  const { elements, mergedSettings, bodyElements } = getScriptSections(raw, settings)
-  const characterNames = collectCharacterNames(elements)
-  const castMembers = mergeCastWithDetected(characterNames, castMetadata)
-  const children: Paragraph[] = []
-
-  if (mergedSettings.showTitlePage) {
-    children.push(...buildTitlePageParagraphs(mergedSettings))
+export async function buildScriptDocx(script: FormattedScript): Promise<Blob> {
+  const { settings, titlePage, castMembers } = script
+  const writer = new DocxWriter(script)
+  const page = {
+    size: { width: inch(PAGE_WIDTH), height: inch(PAGE_HEIGHT) },
+    margin: {
+      top: inch(settings.marginTop),
+      right: inch(settings.marginRight),
+      bottom: inch(settings.marginBottom),
+      left: inch(settings.marginLeft),
+      header: inch(0.5),
+    },
   }
 
-  if (mergedSettings.showCastPage && castMembers.length > 0) {
-    children.push(...buildCastPageParagraphs(castMembers, mergedSettings))
-  }
-
-  for (const el of bodyElements) {
-    children.push(...elementToParagraphs(el, mergedSettings, characterNames))
-    if (el.type === 'character' && el.dualCharacter && el.dualDialogue) {
-      children.push(
-        ...elementToParagraphs(
-          { ...el, type: 'dialogue', text: el.dualDialogue },
-          mergedSettings,
-          characterNames,
-        ),
-      )
-    }
-  }
+  const showCast = settings.showCastPage && castMembers.length > 0
+  const front = [
+    ...(settings.showTitlePage ? writer.titlePage() : []),
+    ...(showCast ? writer.castPage(settings.showTitlePage) : []),
+  ]
 
   const doc = new Document({
+    title: titlePage.title,
+    creator: titlePage.author || 'Stagecraft',
     sections: [
+      ...(front.length ? [{ properties: { page }, children: front }] : []),
       {
-        properties: {
-          page: {
-            margin: {
-              top: convertInchesToTwip(mergedSettings.marginTop),
-              right: convertInchesToTwip(mergedSettings.marginRight),
-              bottom: convertInchesToTwip(mergedSettings.marginBottom),
-              left: convertInchesToTwip(mergedSettings.marginLeft),
-            },
-          },
-        },
-        headers: mergedSettings.includePageNumbers
-          ? {
-              default: new Header({
-                children: [
-                  new Paragraph({
-                    children: [
-                      scriptRun(mergedSettings.titlePage.title, mergedSettings),
-                    ],
-                  }),
-                ],
-              }),
-            }
-          : undefined,
-        footers: mergedSettings.includePageNumbers
-          ? {
-              default: new Footer({
-                children: [
-                  new Paragraph({
-                    alignment: AlignmentType.RIGHT,
-                    children: [
-                      scriptRun('', mergedSettings),
-                      new TextRun({
-                        children: [PageNumber.CURRENT],
-                        font: SCRIPT_FONT,
-                        size: ptToHalfPoints(mergedSettings.fontSize),
-                      }),
-                      scriptRun('.', mergedSettings),
-                    ],
-                  }),
-                ],
-              }),
-            }
-          : undefined,
-        children,
+        properties: { page: { ...page, pageNumbers: { start: settings.pageNumberStartsAt } } },
+        headers: settings.includePageNumbers ? { default: writer.header() } : undefined,
+        children: writer.body(),
       },
     ],
   })
-
   return Packer.toBlob(doc)
 }
 
-export async function downloadScriptDocx(
-  raw: string,
-  settings: FormatSettings = DEFAULT_SETTINGS,
-  castMetadata: CastMetadata = {},
-): Promise<void> {
-  const blob = await buildScriptDocx(raw, settings, castMetadata)
-  const name = sanitizeFilename(settings.titlePage.title || 'play-script')
-  downloadBlob(
-    blob,
-    `${name}.docx`,
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  )
+export async function downloadScriptDocx(script: FormattedScript): Promise<void> {
+  downloadBlob(await buildScriptDocx(script), `${exportFilename(script)}.docx`)
 }

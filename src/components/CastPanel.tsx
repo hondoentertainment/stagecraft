@@ -1,32 +1,24 @@
-import { useMemo } from 'react'
 import type { CastMember, CastMetadata } from '../types/script'
-import { collectCharacterNames, formatScript } from '../lib/formatter'
-import { mergeCastWithDetected, normalizeCastKey } from '../lib/castPage'
+import { normalizeCastKey } from '../lib/castPage'
 
 interface CastPanelProps {
-  rawScript: string
+  members: CastMember[]
   castMetadata: CastMetadata
   onChange: (metadata: CastMetadata) => void
 }
 
-export function CastPanel({ rawScript, castMetadata, onChange }: CastPanelProps) {
-  const members = useMemo(() => {
-    const formatted = formatScript(rawScript)
-    const names = collectCharacterNames(formatted.elements)
-    return mergeCastWithDetected(names, castMetadata)
-  }, [rawScript, castMetadata])
-
-  const updateMember = (name: string, patch: Partial<CastMember>) => {
-    const key = normalizeCastKey(name)
+export function CastPanel({ members, castMetadata, onChange }: CastPanelProps) {
+  const updateMember = (member: CastMember, patch: Partial<CastMember>) => {
+    const key = normalizeCastKey(member.name)
     onChange({
       ...castMetadata,
-      [key]: { ...castMetadata[key], name: key, ...patch },
+      [key]: { ...member, ...patch, name: key },
     })
   }
 
   if (members.length === 0) {
     return (
-      <p className="text-xs text-zinc-600">
+      <p className="text-xs text-zinc-500">
         No speaking characters detected yet. Add character cues in ALL CAPS.
       </p>
     )
@@ -47,24 +39,27 @@ export function CastPanel({ rawScript, castMetadata, onChange }: CastPanelProps)
             <input
               type="text"
               placeholder="Age"
+              aria-label={`${member.name}: age`}
               value={member.age}
-              onChange={(e) => updateMember(member.name, { age: e.target.value })}
+              onChange={(e) => updateMember(member, { age: e.target.value })}
               className="input-field text-xs"
             />
             <input
               type="text"
               placeholder="Gender"
+              aria-label={`${member.name}: gender`}
               value={member.gender}
-              onChange={(e) => updateMember(member.name, { gender: e.target.value })}
+              onChange={(e) => updateMember(member, { gender: e.target.value })}
               className="input-field text-xs"
             />
           </div>
           <input
             type="text"
             placeholder="Brief description"
+              aria-label={`${member.name}: brief description`}
             value={member.description}
             onChange={(e) =>
-              updateMember(member.name, { description: e.target.value })
+              updateMember(member, { description: e.target.value })
             }
             className="input-field text-xs"
           />

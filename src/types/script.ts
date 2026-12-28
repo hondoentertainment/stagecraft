@@ -2,6 +2,8 @@ export type ScriptElementType =
   | 'title'
   | 'subtitle'
   | 'author'
+  | 'cast_heading'
+  | 'cast_entry'
   | 'act'
   | 'scene'
   | 'setting'
@@ -80,29 +82,25 @@ export interface ScriptWarning {
   fix?: string
 }
 
-export interface FormattedScript {
-  elements: ScriptElement[]
-  plainText: string
-  warnings: ScriptWarning[]
-  pageCount: number
-  estimatedRuntimeMinutes: number
-}
+export type TypeOverrides = Record<number, ScriptElementType>
 
-export interface ScriptProject {
-  id: string
-  name: string
+/** Everything needed to rebuild a formatted script. */
+export interface ScriptState {
   rawScript: string
   settings: FormatSettings
-  typeOverrides: Record<number, ScriptElementType>
+  typeOverrides: TypeOverrides
   castMetadata: CastMetadata
+}
+
+export interface ScriptProject extends ScriptState {
+  id: string
+  name: string
   updatedAt: number
 }
 
-export type TypeOverrides = Record<number, ScriptElementType>
-
 export const DEFAULT_SETTINGS: FormatSettings = {
   titlePage: {
-    title: 'Untitled Play',
+    title: '',
     subtitle: '',
     author: '',
     contact: '',

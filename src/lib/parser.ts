@@ -1,376 +1,514 @@
 import type { ScriptElement, ScriptElementType, TypeOverrides } from '../types/script'
-
-const ACT_PATTERN =
-  /^(?:ACT|Act)\s+([IVXLC]+|\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\w+)\s*(?:[-–—:]\s*)?(.*)?$/i
-
-const SCENE_PATTERN =
-  /^(?:SCENE|Scene)\s+([IVXLC]+|\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\w+)\s*(?:[-–—:]\s*)?(.*)?$/i
-
-const ACT_SCENE_COMBINED =
-  /^(?:ACT|Act)\s+([IVXLC]+|\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\w+)\s+(?:SCENE|Scene)\s+([IVXLC]+|\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\w+)\s*(?:[-–—:]\s*)?(.*)?$/i
-
-const CHARACTER_PATTERN = /^([A-Z][A-Z0-9\s.'\-()]+?)(?:\s*\(([^)]+)\))?\s*$/
-
-const CHARACTER_MODIFIERS =
-  /^(V\.?O\.?|O\.?S\.?|CONT'?D|OFF|ON PHONE|FILTERED|SINGING|PRE-LAP|SUBTITLE)$/i
+import { parseCastEntry } from './castPage'
+import { baseName } from './names'
+import { parseNumberToken } from './numbers'
 
 const TRANSITION_PATTERN =
-  /^(FADE IN\.?|FADE OUT\.?|FADE TO BLACK\.?|CUT TO\.?|DISSOLVE TO\.?|SMASH CUT\.?|END OF (?:ACT|SCENE|PLAY)\.?|THE END\.?|BLACKOUT\.?|CURTAIN\.?|END OF SCENE\.?|END OF ACT\s+[IVXLC\d]+\.?)$/i
-
-const BYLINE_PATTERN = /^(?:by|written by|a play by)\s+(.+)/i
-
-const SONG_HEADING_PATTERN = /^(?:SONG|NUMBER|MUSICAL NUMBER):\s*["']?(.+?)["']?\s*$/i
-
+  /^(?:FADE IN|FADE OUT|FADE TO BLACK|CUT TO|DISSOLVE TO|SMASH CUT(?: TO)?|END OF (?:ACT|SCENE|PLAY)(?:\s+\w+)?|THE END|BLACKOUT|CURTAIN)[.:]?$/i
+const BYLINE_PATTERN = /^(?:(?:written|a play)\s+)?by:?\s+(.+)/i
+const SONG_HEADING_PATTERN = /^(?:SONG|NUMBER|MUSICAL NUMBER):\s*["'“]?(.+?)["'”]?\s*$/i
 const DUAL_DIALOGUE_PATTERN = /^\[DUAL:\s*(.+?)\]\s*$/i
-
 const LYRICS_LINE_PATTERN = /^~(.+)$/
+const LOCATION_PATTERN = /^(?:INT\.|EXT\.|INT\/EXT\.|I\/E\.)/i
+const LABEL_PATTERN = /^(?:SETTING|SET|PLACE|TIME|AT (?:THE )?RISE|SCENE|SYNOPSIS|NOTES?)\s*:/i
+const CAST_HEADER_PATTERN =
+  /^(?:THE )?(?:CAST(?: OF CHARACTERS| LIST)?|CHARACTERS|DRAMATIS PERSONAE)\s*:?$/i
+const STANDALONE_SECTION = /^(PROLOGUE|EPILOGUE|INTERMISSION|ENTR['’]ACTE)\s*[.:]?$/i
 
-function isLikelyCharacter(line: string): boolean {
-  const trimmed = line.trim()
-  if (!trimmed || trimmed.length > 45) return false
-  if (!/^[A-Z]/.test(trimmed)) return false
-  if (/^(THE|A|AN)\s+[A-Z][A-Za-z]/.test(trimmed) && !/\(/.test(trimmed)) return false
-  if (/[.!?]$/.test(trimmed) && !/\([^)]*\)/.test(trimmed)) return false
-  if (/^(INT\.|EXT\.|INT\/EXT\.)/i.test(trimmed)) return false
-  if (ACT_PATTERN.test(trimmed) || SCENE_PATTERN.test(trimmed)) return false
-  if (TRANSITION_PATTERN.test(trimmed)) return false
-  if (SONG_HEADING_PATTERN.test(trimmed)) return false
+/** Parentheticals that belong to the name itself, e.g. `VOICE (V.O.)`. */
+const CUE_MODIFIER =
+  /^(?:V\.?\s?O\.?|O\.?\s?S\.?|O\.?\s?C\.?|CONT['’]?D\.?|CONTINUED|CONTINUING|OFF|OFFSTAGE|ON PHONE|FILTERED|SINGING|PRE-LAP|SUBTITLE)$/i
 
-  const withoutParen = trimmed.replace(/\([^)]*\)/g, '').trim()
-  if (!withoutParen) return false
+const CUE_NAME = /^\p{Lu}[\p{Lu}\p{N}\s.,'’#&/-]*$/u
+const MAX_CUE_LENGTH = 40
 
-  const parenMatch = trimmed.match(/\(([^)]+)\)/)
-  if (parenMatch && !CHARACTER_MODIFIERS.test(parenMatch[1].trim())) {
-    if (parenMatch[1].length > 20) return false
-  }
-
-  const alphaRatio =
-    (withoutParen.match(/[A-Za-z]/g)?.length ?? 0) / withoutParen.length
-  return alphaRatio > 0.6 && /^[A-Z0-9\s.'\-()^]+$/.test(trimmed)
+interface Cue {
+  name: string
+  parenthetical?: string
+  dual: boolean
 }
 
-function isStageDirection(line: string): boolean {
-  const trimmed = line.trim()
-  if (!trimmed) return false
-  if (/^\(.+\)$/.test(trimmed)) return false
-  if (/^(INT\.|EXT\.|INT\/EXT\.|I\/E\.)/i.test(trimmed)) return true
-  if (/^\[.+\]$/.test(trimmed)) return true
-  if (/^(?:The |A |An |We |He |She |They |It )/.test(trimmed)) return true
-  if (/ enters\.?$| exits\.?$| crosses\.?$| sits\.?$| stands\.?$/i.test(trimmed))
-    return true
-  return false
+function readCue(line: string): Cue | null {
+  const dual = /\^\s*$/.test(line)
+  const text = line.replace(/\^\s*$/, '').trim().replace(/:$/, '')
+  const parens = [...text.matchAll(/\(([^)]*)\)/g)].map((m) => m[1].trim())
+  const name = text.replace(/\s*\([^)]*\)/g, '').trim()
+
+  if (!CUE_NAME.test(name) || name.length > MAX_CUE_LENGTH) return null
+  if (/[.,]$/.test(name) && !/\b(?:JR|SR|DR|MR|MRS|MS|ST|\p{Lu})\.$/u.test(name)) return null
+  if (LOCATION_PATTERN.test(name) || TRANSITION_PATTERN.test(name)) return null
+  if (/[()]/.test(name) || parens.some((p) => p.length > 45)) return null
+
+  const modifiers = parens.filter((p) => CUE_MODIFIER.test(p))
+  const direction = parens.filter((p) => p && !CUE_MODIFIER.test(p)).join('; ')
+  return {
+    name: [name, ...modifiers.map((m) => `(${m.toUpperCase()})`)].join(' '),
+    parenthetical: direction || undefined,
+    dual,
+  }
+}
+
+/** Whether a line on its own would be read as a character name. */
+export function isCueLine(line: string): boolean {
+  return readHeading(line) === null && readCue(line) !== null
+}
+
+interface Heading {
+  act?: string
+  scene?: string
+  setting?: string
+}
+
+function readHeading(line: string): Heading | null {
+  const section = line.match(STANDALONE_SECTION)
+  if (section) return { scene: section[1].toUpperCase() }
+
+  let rest = line
+  const heading: Heading = {}
+  let separated = false
+
+  for (const part of ['act', 'scene'] as const) {
+    const match = rest.match(new RegExp(`^${part}\\s+([A-Za-z]+|\\d+[A-Za-z]?)(?![\\w'’])`, 'i'))
+    if (!match) continue
+    const token = match[1]
+    const known = parseNumberToken(token) !== null || /^\d+[A-Za-z]$/.test(token)
+    // "Act civil" and "Scene mix" spell Roman numerals, so those must be in capitals.
+    const lowercaseRoman = /^[ivxlc]+$/i.test(token) && token !== token.toUpperCase()
+    if (!known || lowercaseRoman) return null
+    heading[part] = token.toUpperCase()
+    const after = rest.slice(match[0].length)
+    const separator = after.match(/^[\s,.:–—-]*/)?.[0] ?? ''
+    separated = /[^\s]/.test(separator)
+    rest = after.slice(separator.length)
+  }
+
+  if (!heading.act && !heading.scene) return null
+  // "Act one was better" is a sentence, not a heading.
+  if (rest && !separated && !/^[\p{Lu}(\d]/u.test(rest)) return null
+  if (rest) heading.setting = rest.trim()
+  return heading
 }
 
 function isParenthetical(line: string): boolean {
-  const trimmed = line.trim()
-  return /^\([^)]+\)\.?$/.test(trimmed)
+  return /^\([^)]+\)\.?$/.test(line)
 }
 
-function normalizeActScene(
-  actNum: string,
-  sceneNum?: string,
-  remainder?: string,
-): { act?: ScriptElement; scene?: ScriptElement; setting?: ScriptElement } {
-  const result: {
-    act?: ScriptElement
-    scene?: ScriptElement
-    setting?: ScriptElement
-  } = {}
+function stripParens(text: string): string {
+  const match = text.trim().match(/^\(([\s\S]*)\)\.?$/)
+  return match ? match[1].trim() : text.trim()
+}
 
-  if (actNum) {
-    result.act = { type: 'act', text: actNum.toUpperCase(), lineNumber: 0 }
+/** `(MARCUS crosses to the door.)` is a direction even directly under dialogue; `(softly)` is not. */
+function readsAsStageDirection(inner: string): boolean {
+  return /^\p{Lu}/u.test(inner) && /[.!?]$/.test(inner) && inner.split(/\s+/).length >= 3
+}
+
+/** Names written as `Marcus: Hello.` count as cues once they are used at least twice. */
+function collectColonNames(lines: string[]): Set<string> {
+  const counts = new Map<string, number>()
+  for (const line of lines) {
+    const match = line.trim().match(/^(\p{Lu}[\p{L}'’.-]*(?: \p{Lu}[\p{L}'’.-]*){0,2})\s*(?:\([^)]*\))?:\s+\S/u)
+    if (match) counts.set(match[1], (counts.get(match[1]) ?? 0) + 1)
   }
-  if (sceneNum) {
-    result.scene = { type: 'scene', text: sceneNum.toUpperCase(), lineNumber: 0 }
-  }
-  if (remainder?.trim()) {
-    result.setting = {
-      type: 'setting',
-      text: remainder.trim(),
-      lineNumber: 0,
+  return new Set([...counts].filter(([, n]) => n > 1).map(([name]) => name))
+}
+
+function readInlineCue(line: string, colonNames: Set<string>): { cue: Cue; text: string } | null {
+  const match = line.match(/^([^:()]{1,40}?)\s*(\([^)]*\))?:\s+(\S.*)$/)
+  if (!match || LABEL_PATTERN.test(line) || SONG_HEADING_PATTERN.test(line)) return null
+  if (!CUE_NAME.test(match[1]) && !colonNames.has(match[1])) return null
+  const cue = readCue(`${match[1].toUpperCase()} ${match[2] ?? ''}`)
+  return cue && { cue, text: match[3] }
+}
+
+/**
+ * Names to recognize even with a blank line under them: `named` have a cast entry or text
+ * directly below them somewhere, `repeated` stand on a line of their own more than once,
+ * and `heard` have spoken elsewhere, where the line before was not itself a name.
+ */
+function collectSpacedNames(lines: string[]) {
+  const named = new Set<string>()
+  const repeated = new Set<string>()
+  const heard = new Set<string>()
+  const seen = new Set<string>()
+  let inCastList = false
+  let previous = ''
+  lines.forEach((line, i) => {
+    const before = previous
+    if (line) previous = line
+    if (CAST_HEADER_PATTERN.test(line)) {
+      inCastList = true
+      return
     }
-  }
-  return result
+    if (inCastList && readHeading(line)) inCastList = false
+    if (inCastList) {
+      const member = line && parseCastEntry(line)
+      if (member) named.add(member.name)
+      return
+    }
+    if (lines[i - 1] || !isCueLine(line)) return
+    const name = baseName(readCue(line)?.name ?? '')
+    if (lines[i + 1]) named.add(name)
+    else if (seen.has(name)) repeated.add(name)
+    seen.add(name)
+    const spoken = lines[i + 1] || lines[i + 2]
+    if (spoken && !isCueLine(before) && !isCueLine(spoken)) heard.add(name)
+  })
+  return { named, repeated, heard }
 }
 
-export function parseScript(raw: string): ScriptElement[] {
-  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+export function parseScript(raw: string, overrides: TypeOverrides = {}): ScriptElement[] {
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim())
   const elements: ScriptElement[] = []
-  let pendingCharacter: string | null = null
-  let pendingDualCharacter: string | null = null
-  let titleCaptured = false
-  let authorCaptured = false
-  let inLyrics = false
-  let lyricsBuffer: string[] = []
+  const colonNames = collectColonNames(lines)
+  const { named, repeated, heard } = collectSpacedNames(lines)
+  const hasHeadings = lines.some((l) => readHeading(l) !== null)
 
-  function flushLyrics(lineNumber: number) {
-    if (lyricsBuffer.length > 0) {
-      elements.push({
-        type: 'lyrics',
-        text: lyricsBuffer.join('\n'),
-        lineNumber,
-      })
-      lyricsBuffer = []
-      inLyrics = false
+  let speaking = false
+  let dualTarget: ScriptElement | null = null
+  let legacyDualName: string | null = null
+  let inCastList = false
+  let bodyStarted = false
+  let bareSong = false
+  let lyrics: { start: number; lines: string[] } | null = null
+
+  const push = (type: ScriptElementType, text: string, lineNumber: number) => {
+    elements.push({ type, text, lineNumber })
+  }
+  const lastContent = () => elements.findLast((e) => e.type !== 'blank')
+  const flushLyrics = () => {
+    if (lyrics) push('lyrics', lyrics.lines.join('\n'), lyrics.start)
+    lyrics = null
+  }
+  const addLyric = (text: string, lineNumber: number) => {
+    lyrics ??= { start: lineNumber, lines: [] }
+    lyrics.lines.push(text)
+  }
+  const endSpeech = () => {
+    speaking = false
+    dualTarget = null
+  }
+  const startCue = (cue: Cue, lineNumber: number) => {
+    bodyStarted = true
+    inCastList = false
+    const partner = cue.dual ? elements.findLast((e) => e.type === 'character') : undefined
+    if (partner && !partner.dualCharacter) {
+      partner.dualCharacter = cue.name
+      partner.dualDialogue = cue.parenthetical ? `(${cue.parenthetical})` : ''
+      dualTarget = partner
+      speaking = true
+      return
     }
+    dualTarget = null
+    push('character', cue.name, lineNumber)
+    if (legacyDualName) {
+      elements[elements.length - 1].dualCharacter = legacyDualName
+      legacyDualName = null
+    }
+    if (cue.parenthetical) push('parenthetical', cue.parenthetical, lineNumber)
+    speaking = true
+  }
+  const addDialogue = (text: string, lineNumber: number) => {
+    if (dualTarget) {
+      dualTarget.dualDialogue = [dualTarget.dualDialogue, text].filter(Boolean).join('\n')
+      return
+    }
+    // `[DUAL: NAME]` form: the second line under the cue belongs to the other speaker.
+    const cue = elements.findLast((e) => e.type === 'character')
+    if (cue?.dualCharacter && cue.dualDialogue === undefined && lastContent()?.type === 'dialogue') {
+      cue.dualDialogue = text
+      return
+    }
+    push('dialogue', text, lineNumber)
   }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    const trimmed = line.trim()
     const lineNumber = i + 1
+    const nextLine = lines[i + 1] ?? ''
+    const last = lastContent()
 
-    if (!trimmed) {
-      flushLyrics(lineNumber)
-      elements.push({ type: 'blank', text: '', lineNumber })
-      pendingCharacter = null
-      pendingDualCharacter = null
+    if (!line) {
+      flushLyrics()
+      bareSong = false
+      push('blank', '', lineNumber)
+      // A cue separated from its first line by a blank line still owns that line.
+      if (last?.type !== 'character' || dualTarget) endSpeech()
       continue
     }
 
-    const lyricsMatch = trimmed.match(LYRICS_LINE_PATTERN)
-    if (lyricsMatch) {
-      inLyrics = true
-      lyricsBuffer.push(lyricsMatch[1].trim())
-      pendingCharacter = null
+    const forced = overrides[lineNumber]
+    if (forced && forced !== 'blank') {
+      flushLyrics()
+      const text = line.replace(/^~/, '')
+      push(forced, forced === 'character' ? text.toUpperCase() : stripParens(text), lineNumber)
+      speaking =
+        forced === 'character' || (speaking && ['dialogue', 'parenthetical'].includes(forced))
+      dualTarget = null
+      if (!['title', 'subtitle', 'author', 'cast_entry'].includes(forced)) bodyStarted = true
       continue
     }
 
-    if (inLyrics && !isLikelyCharacter(trimmed) && !isParenthetical(trimmed)) {
-      lyricsBuffer.push(trimmed)
+    const lyric = line.match(LYRICS_LINE_PATTERN)
+    if (lyric) {
+      addLyric(lyric[1].trim(), lineNumber)
+      bodyStarted = true
+      endSpeech()
       continue
     }
-
-    flushLyrics(lineNumber)
-
-    const byMatch = trimmed.match(BYLINE_PATTERN)
-    if (byMatch && !authorCaptured) {
-      elements.push({ type: 'author', text: byMatch[1].trim(), lineNumber })
-      authorCaptured = true
-      continue
-    }
-
-    const songMatch = trimmed.match(SONG_HEADING_PATTERN)
-    if (songMatch) {
-      elements.push({ type: 'song_heading', text: songMatch[1].trim(), lineNumber })
-      pendingCharacter = null
-      continue
-    }
-
-    if (trimmed.toUpperCase() === 'SONG' && !SONG_HEADING_PATTERN.test(trimmed)) {
-      elements.push({ type: 'song_heading', text: 'Untitled', lineNumber })
-      inLyrics = true
-      continue
-    }
-
-    const dualMatch = trimmed.match(DUAL_DIALOGUE_PATTERN)
-    if (dualMatch) {
-      pendingDualCharacter = dualMatch[1].trim()
-      continue
-    }
-
-    const combinedMatch = trimmed.match(ACT_SCENE_COMBINED)
-    if (combinedMatch) {
-      const { act, scene, setting } = normalizeActScene(
-        combinedMatch[1],
-        combinedMatch[2],
-        combinedMatch[3],
-      )
-      if (act) elements.push({ ...act, lineNumber })
-      if (scene) elements.push({ ...scene, lineNumber })
-      if (setting) elements.push({ ...setting, lineNumber })
-      pendingCharacter = null
-      continue
-    }
-
-    const actMatch = trimmed.match(ACT_PATTERN)
-    if (actMatch && !trimmed.match(/^SCENE/i)) {
-      elements.push({ type: 'act', text: actMatch[1].toUpperCase(), lineNumber })
-      if (actMatch[2]?.trim()) {
-        elements.push({
-          type: 'setting',
-          text: actMatch[2].trim(),
-          lineNumber,
-        })
-      }
-      pendingCharacter = null
-      continue
-    }
-
-    const sceneMatch = trimmed.match(SCENE_PATTERN)
-    if (sceneMatch) {
-      elements.push({
-        type: 'scene',
-        text: sceneMatch[1].toUpperCase(),
-        lineNumber,
-      })
-      if (sceneMatch[2]?.trim()) {
-        elements.push({
-          type: 'setting',
-          text: sceneMatch[2].trim(),
-          lineNumber,
-        })
-      }
-      pendingCharacter = null
-      continue
-    }
-
-    if (TRANSITION_PATTERN.test(trimmed)) {
-      elements.push({ type: 'transition', text: trimmed.toUpperCase(), lineNumber })
-      pendingCharacter = null
-      continue
-    }
-
-    if (isParenthetical(trimmed)) {
-      const inner = trimmed.replace(/^\(|\)\.?$/g, '')
-      if (pendingCharacter) {
-        elements.push({
-          type: 'parenthetical',
-          text: inner,
-          lineNumber,
-        })
-      } else {
-        elements.push({
-          type: 'stage_direction',
-          text: inner,
-          lineNumber,
-        })
-      }
-      continue
-    }
-
-    const charMatch = trimmed.match(CHARACTER_PATTERN)
-    if (charMatch && isLikelyCharacter(trimmed)) {
-      let name = charMatch[1].trim()
-      const inlineParen = charMatch[2]
-      if (inlineParen) {
-        name = `${name} (${inlineParen.trim()})`
-      }
-
-      const el: ScriptElement = { type: 'character', text: name, lineNumber }
-
-      if (pendingDualCharacter) {
-        el.dualCharacter = pendingDualCharacter
-        pendingDualCharacter = null
-      }
-
-      elements.push(el)
-      pendingCharacter = name
-      continue
-    }
-
-    if (pendingCharacter) {
-      const charIdx = elements.findLastIndex((e) => e.type === 'character')
-      const charEl = charIdx >= 0 ? elements[charIdx] : null
-      const afterChar = charIdx >= 0 ? elements.slice(charIdx + 1) : []
-      const hasPrimaryDialogue = afterChar.some(
-        (e) => e.type === 'dialogue' || e.type === 'parenthetical',
-      )
-
-      if (charEl?.dualCharacter && hasPrimaryDialogue && !charEl.dualDialogue) {
-        charEl.dualDialogue = trimmed
-      } else {
-        elements.push({ type: 'dialogue', text: trimmed, lineNumber })
-      }
-      continue
-    }
-
-    if (isStageDirection(trimmed)) {
-      elements.push({ type: 'stage_direction', text: trimmed, lineNumber })
-      pendingCharacter = null
-      continue
-    }
-
-    if (!titleCaptured && elements.filter((e) => e.type !== 'blank').length === 0) {
-      elements.push({ type: 'title', text: trimmed, lineNumber })
-      titleCaptured = true
-      continue
-    }
-
+    const heading = readHeading(line)
     if (
-      !authorCaptured &&
-      titleCaptured &&
-      elements.some((e) => e.type === 'title') &&
-      !elements.some((e) => e.type === 'act' || e.type === 'scene')
+      (lyrics || bareSong) &&
+      !heading &&
+      !isParenthetical(line) &&
+      !TRANSITION_PATTERN.test(line) &&
+      (bareSong || !readCue(line))
     ) {
-      const lastNonBlank = [...elements].reverse().find((e) => e.type !== 'blank')
-      if (lastNonBlank?.type === 'title') {
-        elements.push({ type: 'subtitle', text: trimmed, lineNumber })
+      addLyric(line, lineNumber)
+      continue
+    }
+    flushLyrics()
+
+    if (!last) {
+      const following = lines.slice(i + 1).find(Boolean) ?? ''
+      const looksLikeTitle =
+        !heading &&
+        !isParenthetical(line) &&
+        !LABEL_PATTERN.test(line) &&
+        !CAST_HEADER_PATTERN.test(line) &&
+        !BYLINE_PATTERN.test(line) &&
+        !TRANSITION_PATTERN.test(line) &&
+        !SONG_HEADING_PATTERN.test(line) &&
+        !DUAL_DIALOGUE_PATTERN.test(line)
+      const introducesPlay =
+        BYLINE_PATTERN.test(following) ||
+        readHeading(following) !== null ||
+        CAST_HEADER_PATTERN.test(following) ||
+        (!nextLine && hasHeadings)
+      const plain =
+        !readCue(line) && !readInlineCue(line, colonNames) && !/[.!?]$/.test(line) && !LOCATION_PATTERN.test(line)
+      if (looksLikeTitle && (introducesPlay || (plain && line.length <= 80))) {
+        push('title', line, lineNumber)
         continue
       }
     }
 
-    elements.push({ type: 'stage_direction', text: trimmed, lineNumber })
-    pendingCharacter = null
+    if (!bodyStarted) {
+      const byline = line.match(BYLINE_PATTERN)
+      if (byline && !elements.some((e) => e.type === 'author')) {
+        push('author', byline[1].trim(), lineNumber)
+        continue
+      }
+      if (CAST_HEADER_PATTERN.test(line)) {
+        inCastList = true
+        push('cast_heading', line, lineNumber)
+        continue
+      }
+    }
+
+    const song = line.match(SONG_HEADING_PATTERN)
+    if (song || line.toUpperCase() === 'SONG') {
+      push('song_heading', song ? song[1].trim() : 'Untitled', lineNumber)
+      bareSong = !song
+      bodyStarted = true
+      inCastList = false
+      endSpeech()
+      continue
+    }
+
+    const dual = line.match(DUAL_DIALOGUE_PATTERN)
+    if (dual) {
+      legacyDualName = dual[1].trim().toUpperCase()
+      continue
+    }
+
+    if (heading) {
+      if (heading.act) push('act', heading.act, lineNumber)
+      if (heading.scene) push('scene', heading.scene, lineNumber)
+      if (heading.setting) push('setting', stripParens(heading.setting), lineNumber)
+      bodyStarted = true
+      inCastList = false
+      endSpeech()
+      continue
+    }
+
+    if (TRANSITION_PATTERN.test(line)) {
+      push('transition', line.toUpperCase(), lineNumber)
+      bodyStarted = true
+      endSpeech()
+      continue
+    }
+
+    if (LABEL_PATTERN.test(line) && !(speaking && lines[i - 1])) {
+      push('setting', line, lineNumber)
+      inCastList = false
+      endSpeech()
+      continue
+    }
+
+    if (inCastList) {
+      const startsDialogue =
+        !lines[i - 1] && nextLine !== '' && readCue(line) !== null && readCue(nextLine) === null &&
+        !/^\p{Lu}[\p{Lu}\s.'’-]+[,:(—–]/u.test(nextLine)
+      if (!isParenthetical(line) && !startsDialogue && parseCastEntry(line)) {
+        push('cast_entry', line, lineNumber)
+        continue
+      }
+      inCastList = false
+    }
+
+    // A bracketed direction may run over several lines.
+    if (line.startsWith('(') && !line.includes(')')) {
+      let end = i
+      while (end < lines.length && lines[end] && !/\)\.?$/.test(lines[end])) end++
+      if (lines[end]) {
+        const text = stripParens(lines.slice(i, end + 1).join(' '))
+        if (dualTarget) addDialogue(`(${text})`, lineNumber)
+        else push(speaking && !readsAsStageDirection(text) ? 'parenthetical' : 'stage_direction', text, lineNumber)
+        i = end
+        continue
+      }
+    }
+
+    if (isParenthetical(line)) {
+      const inner = stripParens(line)
+      if (dualTarget) addDialogue(`(${inner})`, lineNumber)
+      else push(speaking && !readsAsStageDirection(inner) ? 'parenthetical' : 'stage_direction', inner, lineNumber)
+      continue
+    }
+
+    const inline = readInlineCue(line, colonNames)
+    if (inline) {
+      startCue(inline.cue, lineNumber)
+      addDialogue(inline.text, lineNumber)
+      continue
+    }
+
+    // Directly under a cue, a line in capitals is shouting rather than another cue.
+    const lastSpoken = elements.findLast((e) => e.type !== 'blank' && e.type !== 'parenthetical')
+    const awaitingLine = speaking && lastSpoken?.type === 'character'
+    const cue = awaitingLine && lines[i - 1] ? null : readCue(line)
+    const name = cue ? baseName(cue.name) : ''
+    // With a blank line on both sides, other evidence has to tell names from shouting and directions.
+    const shouted = awaitingLine && !nextLine && !named.has(name) && !heard.has(name)
+    const needsLineBelow = /^(?:THE|A|AN)\s/.test(line) || line.includes(',')
+    const isName = !needsLineBelow || nextLine || named.has(name) || repeated.has(name)
+    if (cue && !shouted && isName) {
+      startCue(cue, lineNumber)
+      continue
+    }
+
+    if (speaking) {
+      addDialogue(line, lineNumber)
+      continue
+    }
+
+    if (
+      !bodyStarted &&
+      last?.type === 'title' &&
+      line.length <= 60 &&
+      !/[.!?]$/.test(line) &&
+      !LOCATION_PATTERN.test(line)
+    ) {
+      push('subtitle', line, lineNumber)
+      continue
+    }
+
+    // Unbracketed lines with no blank line between them are one direction.
+    const previous = elements[elements.length - 1]
+    if (previous?.type === 'stage_direction' && !lines[i - 1].startsWith('(')) {
+      previous.text = `${previous.text} ${line}`
+    } else {
+      push('stage_direction', line, lineNumber)
+    }
   }
 
-  flushLyrics(lines.length)
-
+  flushLyrics()
   return elements
-}
-
-export function applyTypeOverrides(
-  elements: ScriptElement[],
-  overrides: TypeOverrides,
-): ScriptElement[] {
-  if (Object.keys(overrides).length === 0) return elements
-  return elements.map((el) => {
-    const override = overrides[el.lineNumber]
-    if (!override || el.type === 'blank') return el
-    return { ...el, type: override }
-  })
 }
 
 export function mergeDialogueLines(elements: ScriptElement[]): ScriptElement[] {
   const merged: ScriptElement[] = []
-
   for (const el of elements) {
     const prev = merged[merged.length - 1]
-    if (el.type === 'dialogue' && prev?.type === 'dialogue') {
-      prev.text = `${prev.text}\n${el.text}`
-    } else if (el.type === 'lyrics' && prev?.type === 'lyrics') {
+    if (prev && el.type === prev.type && (el.type === 'dialogue' || el.type === 'lyrics')) {
       prev.text = `${prev.text}\n${el.text}`
     } else {
       merged.push({ ...el })
     }
   }
-
   return merged
 }
 
-export function getElementLabel(type: ScriptElementType): string {
-  const labels: Record<ScriptElementType, string> = {
-    title: 'Title',
-    subtitle: 'Subtitle',
-    author: 'Author',
-    act: 'Act',
-    scene: 'Scene',
-    setting: 'Setting',
-    character: 'Character',
-    parenthetical: 'Parenthetical',
-    dialogue: 'Dialogue',
-    stage_direction: 'Stage Direction',
-    transition: 'Transition',
-    lyrics: 'Lyrics',
-    song_heading: 'Song',
-    blank: 'Blank',
+/**
+ * Type corrections are stored by line number. After an edit, moves each one along with
+ * its line and drops those whose line was changed.
+ */
+export function remapOverrides(
+  before: string,
+  after: string,
+  overrides: TypeOverrides,
+): TypeOverrides {
+  if (Object.keys(overrides).length === 0) return overrides
+  const a = before.split('\n')
+  const b = after.split('\n')
+  let head = 0
+  while (head < a.length && head < b.length && a[head] === b[head]) head++
+  let tail = 0
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  ) {
+    tail++
   }
-  return labels[type]
+
+  const next: TypeOverrides = {}
+  const sameCount = a.length === b.length
+  for (const [key, type] of Object.entries(overrides)) {
+    const line = Number(key)
+    if (line <= head) next[line] = type
+    else if (line > a.length - tail) next[line + b.length - a.length] = type
+    // Typing inside a line keeps its correction, unless the line was emptied.
+    else if (sameCount && b[line - 1].trim()) next[line] = type
+  }
+  return next
 }
 
-export const ALL_ELEMENT_TYPES: ScriptElementType[] = [
-  'title',
-  'subtitle',
-  'author',
-  'act',
-  'scene',
-  'setting',
-  'character',
-  'parenthetical',
-  'dialogue',
-  'stage_direction',
-  'transition',
-  'lyrics',
-  'song_heading',
-  'blank',
-]
+const LABELS: Record<ScriptElementType, string> = {
+  title: 'Title',
+  subtitle: 'Subtitle',
+  author: 'Author',
+  cast_heading: 'Cast Heading',
+  cast_entry: 'Cast Entry',
+  act: 'Act',
+  scene: 'Scene',
+  setting: 'Setting',
+  character: 'Character',
+  parenthetical: 'Parenthetical',
+  dialogue: 'Dialogue',
+  stage_direction: 'Stage Direction',
+  transition: 'Transition',
+  lyrics: 'Lyrics',
+  song_heading: 'Song',
+  blank: 'Blank',
+}
+
+export function getElementLabel(type: ScriptElementType): string {
+  return LABELS[type]
+}
+
+export const ALL_ELEMENT_TYPES = Object.keys(LABELS) as ScriptElementType[]
+
+/** Distinct speaking characters, in order of appearance. */
+export function collectCharacterNames(elements: ScriptElement[]): string[] {
+  const names = new Set<string>()
+  for (const el of elements) {
+    if (el.type !== 'character') continue
+    for (const cue of [el.text, el.dualCharacter ?? '']) {
+      const name = baseName(cue)
+      if (name) names.add(name)
+    }
+  }
+  return [...names]
+}
