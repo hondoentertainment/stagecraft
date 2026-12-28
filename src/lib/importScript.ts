@@ -65,6 +65,7 @@ export interface WordParagraph {
 export function wordParagraphsToText(paragraphs: WordParagraph[]): string {
   const lines: string[] = []
   let dialogueIndent: number | null = null
+  let cueIndent = 0
   let speaking = false
 
   for (const { text, indent, italic } of paragraphs) {
@@ -77,11 +78,15 @@ export function wordParagraphsToText(paragraphs: WordParagraph[]): string {
       continue
     }
     const bracketed = /^\(/.test(line)
-    if (isCueLine(line) && !(speaking && dialogueIndent !== null && indent === dialogueIndent && isCueLine(lines[lines.length - 1] ?? ''))) {
+    // Capitals right under a cue, or set at the dialogue's own indent, are shouting.
+    const underCue = speaking && dialogueIndent === null && isCueLine(lines[lines.length - 1] ?? '')
+    const atDialogue = speaking && indent !== cueIndent && (dialogueIndent ?? indent) === indent
+    if (isCueLine(line) && !underCue && !atDialogue) {
       if (lines.length && lines[lines.length - 1]) lines.push('')
       lines.push(line)
       speaking = true
       dialogueIndent = null
+      cueIndent = indent
       continue
     }
     if (!speaking || bracketed) {
@@ -94,6 +99,7 @@ export function wordParagraphsToText(paragraphs: WordParagraph[]): string {
       speaking = false
       continue
     }
+    if (dialogueIndent === null && !lines[lines.length - 1]) lines.pop()
     dialogueIndent ??= indent
     lines.push(...text.split('\n').map((l) => l.trim()))
   }
@@ -167,6 +173,7 @@ export function fdxToRaw(xml: string): string {
     const inline = front[bylineAt].replace(/^(?:written |a play )?by:?\s*/i, '')
     const author = inline || front[bylineAt + 1]
     lines.push(front[0])
+    if (bylineAt === 2) lines.push(front[1])
     if (author) lines.push(`By ${author}`)
     lines.push('')
   } else if (front.length) {

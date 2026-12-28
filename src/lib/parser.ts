@@ -121,10 +121,40 @@ function readInlineCue(line: string, colonNames: Set<string>): { cue: Cue; text:
   return cue && { cue, text: match[3] }
 }
 
+/**
+ * Names to recognize even with a blank line under them: `named` have a cast entry or text
+ * directly below them somewhere, `repeated` stand on a line of their own more than once.
+ */
+function collectSpacedNames(lines: string[]): { named: Set<string>; repeated: Set<string> } {
+  const named = new Set<string>()
+  const repeated = new Set<string>()
+  const seen = new Set<string>()
+  let inCastList = false
+  lines.forEach((line, i) => {
+    if (CAST_HEADER_PATTERN.test(line)) {
+      inCastList = true
+      return
+    }
+    if (inCastList && readHeading(line)) inCastList = false
+    if (inCastList) {
+      const member = line && parseCastEntry(line)
+      if (member) named.add(member.name)
+      return
+    }
+    if (lines[i - 1] || !isCueLine(line)) return
+    const name = baseName(readCue(line)?.name ?? '')
+    if (lines[i + 1]) named.add(name)
+    else if (seen.has(name)) repeated.add(name)
+    seen.add(name)
+  })
+  return { named, repeated }
+}
+
 export function parseScript(raw: string, overrides: TypeOverrides = {}): ScriptElement[] {
   const lines = raw.replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim())
   const elements: ScriptElement[] = []
   const colonNames = collectColonNames(lines)
+  const { named, repeated } = collectSpacedNames(lines)
   const hasHeadings = lines.some((l) => readHeading(l) !== null)
 
   let speaking = false
@@ -348,10 +378,15 @@ export function parseScript(raw: string, overrides: TypeOverrides = {}): ScriptE
     }
 
     // Directly under a cue, a line in capitals is shouting rather than another cue.
-    const underCue = Boolean(lines[i - 1]) && speaking && last?.type === 'character'
-    const cue = underCue ? null : readCue(line)
+    const lastSpoken = elements.findLast((e) => e.type !== 'blank' && e.type !== 'parenthetical')
+    const awaitingLine = speaking && lastSpoken?.type === 'character'
+    const cue = awaitingLine && lines[i - 1] ? null : readCue(line)
+    const name = cue ? baseName(cue.name) : ''
+    // With a blank line on both sides, other evidence has to tell names from shouting and directions.
+    const shouted = awaitingLine && !nextLine && !named.has(name)
     const needsLineBelow = /^(?:THE|A|AN)\s/.test(line) || line.includes(',')
-    if (cue && !(needsLineBelow && !nextLine)) {
+    const isName = !needsLineBelow || nextLine || named.has(name) || repeated.has(name)
+    if (cue && !shouted && isName) {
       startCue(cue, lineNumber)
       continue
     }

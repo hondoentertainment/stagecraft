@@ -8,15 +8,16 @@ import type {
 import { DEFAULT_SETTINGS } from '../types/script'
 import { ALL_ELEMENT_TYPES } from './parser'
 
+/** Together these leave every column at least 1.5 inches wide, and room for the page header. */
 const NUMBER_LIMITS = {
   fontSize: [8, 18],
   dialogueIndent: [0, 5],
-  characterIndent: [0, 6],
+  characterIndent: [0, 5],
   parentheticalIndent: [0, 5],
   stageDirectionIndent: [0, 5],
   linesPerPage: [20, 80],
   marginLeft: [0.25, 3],
-  marginRight: [0.25, 3],
+  marginRight: [0.25, 2],
   marginTop: [0.75, 3],
   marginBottom: [0.25, 3],
   pageNumberStartsAt: [0, 999],

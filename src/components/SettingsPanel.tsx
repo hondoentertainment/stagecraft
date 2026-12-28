@@ -297,7 +297,7 @@ export function SettingsPanel({
                 <NumberInput min={0.5} max={2} step={0.25} value={settings.marginRight} onChange={(v) => update('marginRight', v)} />
               </Field>
               <Field label="Top">
-                <NumberInput min={0.5} max={2} step={0.25} value={settings.marginTop} onChange={(v) => update('marginTop', v)} />
+                <NumberInput min={0.75} max={2} step={0.25} value={settings.marginTop} onChange={(v) => update('marginTop', v)} />
               </Field>
               <Field label="Bottom">
                 <NumberInput min={0.5} max={2} step={0.25} value={settings.marginBottom} onChange={(v) => update('marginBottom', v)} />

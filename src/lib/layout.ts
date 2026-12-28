@@ -263,8 +263,11 @@ export function paginate(
   names: string[],
 ): PageLine[][] {
   const composer = new Composer(settings, names)
-  const blocks = flowBlocks(elements, settings, names)
   const capacity = linesPerPage(settings)
+  // A name too tall to repeat on every page flows like any other text.
+  const blocks = flowBlocks(elements, settings, names).map((b) =>
+    b.head.length > capacity / 2 ? { ...b, head: [], body: [...b.head, ...b.body], cue: undefined } : b,
+  )
   const pages: PageLine[][] = []
   let page: PageLine[] = []
 
@@ -304,7 +307,11 @@ export function paginate(
   return pages
 }
 
-function layoutTitlePage(titlePage: TitlePageInfo, settings: FormatSettings): LayoutPage {
+function chunk<T>(items: T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
+}
+
+function layoutTitlePages(titlePage: TitlePageInfo, settings: FormatSettings): LayoutPage[] {
   const composer = new Composer(settings, [])
   const rows = linesPerPage(settings)
   const middle: PageLine[] = composer.aligned('title', titlePage.title.toUpperCase(), 'center', { bold: true })
@@ -335,7 +342,7 @@ function layoutTitlePage(titlePage: TitlePageInfo, settings: FormatSettings): La
   if (foot.length) {
     lines.push(...Array<null>(Math.max(1, rows - lines.length - foot.length)).fill(null), ...foot)
   }
-  return { kind: 'title', lines }
+  return chunk(lines, rows).map((part) => ({ kind: 'title', lines: part }))
 }
 
 function layoutCastPages(members: CastMember[], settings: FormatSettings): LayoutPage[] {
@@ -348,11 +355,14 @@ function layoutCastPages(members: CastMember[], settings: FormatSettings): Layou
   ]
   for (const member of members) {
     const entry = composer.paragraph('cast', formatCastEntry(member), settings.marginLeft)
-    if (lines.length + entry.length > capacity) {
+    if (lines.length && lines.length + entry.length > capacity) {
       pages.push({ kind: 'cast', lines })
       lines = []
     }
-    lines.push(...entry, null)
+    const parts = chunk(entry, capacity)
+    pages.push(...parts.slice(0, -1).map((part) => ({ kind: 'cast' as const, lines: part })))
+    lines.push(...parts[parts.length - 1])
+    if (lines.length < capacity) lines.push(null)
   }
   pages.push({ kind: 'cast', lines })
   return pages
@@ -367,7 +377,7 @@ export function layoutPages(input: {
 }): LayoutPage[] {
   const { titlePage, castMembers, body, characterNames, settings } = input
   const pages: LayoutPage[] = []
-  if (settings.showTitlePage) pages.push(layoutTitlePage(titlePage, settings))
+  if (settings.showTitlePage) pages.push(...layoutTitlePages(titlePage, settings))
   if (settings.showCastPage && castMembers.length) pages.push(...layoutCastPages(castMembers, settings))
 
   paginate(body, settings, characterNames).forEach((lines, i) => {

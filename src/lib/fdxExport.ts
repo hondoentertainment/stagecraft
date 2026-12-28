@@ -66,7 +66,8 @@ export function scriptToFdx(script: FormattedScript): string {
   const paragraphs = groupSpeeches(script.body).flatMap((block) =>
     block.kind === 'speech' ? speechToFdx(block) : elementToFdx(block.element, script),
   )
-  const { title, author } = script.titlePage
+  const { title, subtitle, author, contact, copyright } = script.titlePage
+  const front = [title, subtitle, author && `by ${author}`, ...contact.split('\n'), ...copyright.split('\n')]
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <FinalDraft DocumentType="Script" Template="No" Version="1">
@@ -75,7 +76,7 @@ ${paragraphs.join('\n')}
   </Content>
   <TitlePage>
     <Content>
-${[title, author && `by ${author}`].filter(Boolean).map((t) => paragraph('General', t)).join('\n')}
+${front.filter((t) => t.trim()).map((t) => paragraph('General', t)).join('\n')}
     </Content>
   </TitlePage>
 </FinalDraft>`
