@@ -78,6 +78,11 @@ export function splitForSpeech(text: string, max = MAX_SPOKEN): string[] {
   return pieces.filter((piece) => /[\p{L}\p{N}]/u.test(piece))
 }
 
+/** What to say at a given speed. Slower speech takes longer, so its pieces have to be shorter. */
+export function piecesAtRate(spoken: string[], rate: number): string[] {
+  return rate < 1 ? spoken.flatMap((piece) => splitForSpeech(piece, MAX_SPOKEN * rate)) : spoken
+}
+
 function secondsFor(parts: ReadPart[], spoken: string[]): number {
   const words = spoken.join(' ').split(/\s+/).filter(Boolean).length
   const asides = parts.filter((p) => p.kind === 'aside').length
@@ -177,9 +182,10 @@ export function stepsToPerform(steps: ReadStep[], { directions, myPart, cuesOnly
   )
 }
 
-/** The step that a line in the editor belongs to. */
+/** The step that a line in the editor belongs to, or the first of two said together. */
 export function stepAtLine(steps: ReadStep[], lineNumber: number): number {
-  return Math.max(0, steps.findLastIndex((s) => s.lineNumber <= lineNumber))
+  const last = steps.findLast((s) => s.lineNumber <= lineNumber)
+  return last ? steps.findIndex((s) => s.lineNumber === last.lineNumber) : 0
 }
 
 export function formatDuration(seconds: number): string {

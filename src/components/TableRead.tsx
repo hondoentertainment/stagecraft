@@ -11,7 +11,7 @@ import {
   buildReading,
   firstWords,
   formatDuration,
-  stepAtLine,
+  piecesAtRate, stepAtLine,
   stepsToPerform,
   type ReadStep,
 } from '../lib/tableRead'
@@ -79,7 +79,7 @@ export function TableRead({ script, startLine, onEditLine, onClose }: TableReadP
       const timer = setTimeout(advance, (step.seconds * 1000 * (isMine ? 1.3 : 1)) / rate)
       return () => clearTimeout(timer)
     }
-    return speak(engine, step.spoken, { voice, rate, onDone: advance, onFail: () => setStalled(true) })
+    return speak(engine, piecesAtRate(step.spoken, rate), { voice, rate, onDone: advance, onFail: () => setStalled(true) })
   }, [playing, step, waiting, isMine, silent, cast, rate, advance])
 
   useWakeLock(playing)
@@ -96,8 +96,11 @@ export function TableRead({ script, startLine, onEditLine, onClose }: TableReadP
   const playOrPause = () => {
     stopSample.current?.()
     if (waiting) return advance()
-    if (current === -1) setAt(0)
-    setPlaying(current === -1 || !playing)
+    // At once, because iPhones only allow the first words from inside the tap.
+    flushSync(() => {
+      if (current === -1) setAt(0)
+      setPlaying(current === -1 || !playing)
+    })
   }
   const back = () => setAt(order.findLast((i) => i < (current === -1 ? steps.length : current)) ?? 0)
   const forward = () => {
@@ -127,7 +130,7 @@ export function TableRead({ script, startLine, onEditLine, onClose }: TableReadP
     flushSync(() => setPlaying(false))
     stopSample.current?.()
     const line = steps.find((s) => s.speaker === (name === NARRATOR ? '' : name) && s.spoken.length)
-    stopSample.current = speak(engine, [line?.spoken[0] ?? 'Hello.'], {
+    stopSample.current = speak(engine, piecesAtRate([line?.spoken[0] ?? 'Hello.'], rate), {
       voice,
       rate,
       onDone: () => {},

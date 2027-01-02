@@ -4,19 +4,24 @@ import { useEffect } from 'react'
 export function useWakeLock(active: boolean): void {
   useEffect(() => {
     if (!active || !('wakeLock' in navigator)) return
-    let released = false
+    let ended = false
     let lock: WakeLockSentinel | undefined
-    navigator.wakeLock
-      .request('screen')
-      .then((sentinel) => {
-        lock = sentinel
-        if (released) void sentinel.release()
-      })
-      .catch(() => {
+    const request = async () => {
+      if (document.visibilityState !== 'visible') return
+      try {
+        const sentinel = await navigator.wakeLock.request('screen')
+        if (ended) void sentinel.release()
+        else lock = sentinel
+      } catch {
         // Refused, for example on low battery. The reading goes on without it.
-      })
+      }
+    }
+    void request()
+    // Browsers let go of the lock when the page is hidden, so it is asked for again on return.
+    document.addEventListener('visibilitychange', request)
     return () => {
-      released = true
+      ended = true
+      document.removeEventListener('visibilitychange', request)
       void lock?.release()
     }
   }, [active])

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_SCRIPT } from '../../types/script'
 import { formatScript } from '../formatter'
-import { buildReading, firstWords, formatDuration, splitForSpeech, stepAtLine, stepsToPerform } from '../tableRead'
+import { buildReading, firstWords, formatDuration, piecesAtRate, splitForSpeech, stepAtLine, stepsToPerform } from '../tableRead'
 import { NARRATOR, castVoices, usableVoices, type Voice } from '../voices'
 import { longPlay } from './helpers'
 
@@ -54,6 +54,9 @@ describe('reading a script aloud', () => {
     expect(splitForSpeech(long).every((p) => p.length <= 180)).toBe(true)
     expect(splitForSpeech(long).join(' ')).toBe(long)
     expect(splitForSpeech('…')).toEqual([])
+    const slow = piecesAtRate(splitForSpeech(long), 0.75)
+    expect(slow.every((p) => p.length <= 135)).toBe(true)
+    expect(slow.join(' ')).toBe(long)
   })
 
   it('copes with an empty script', () => {
@@ -85,6 +88,11 @@ describe('choosing what to perform', () => {
     expect(stepAtLine(steps, 1)).toBe(0)
     expect(stepAtLine(steps, 999)).toBe(steps.length - 1)
     expect(stepAtLine([], 5)).toBe(0)
+  })
+
+  it('starts a shared moment with its first speaker', () => {
+    const shared = read('ACT 1\n\nANNA\nYes.\n\nBEN ^\nNo.').steps
+    expect(shared[stepAtLine(shared, 3)].speaker).toBe('ANNA')
   })
 
   it('hints without giving the line away', () => {

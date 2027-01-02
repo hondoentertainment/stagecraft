@@ -74,7 +74,7 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   /** Set while a line is being fixed from the table read, which then picks up there. */
-  const fixingLine = useRef(false)
+  const fixingLine = useRef<number | null>(null)
 
   const autosaveStatus = useAutosave(state)
   const printing = usePrinting()
@@ -278,8 +278,10 @@ export default function App() {
     const before = editor?.value.slice(0, editor.selectionStart) ?? ''
     // The cursor rests at the end after typing or pasting, which is no reason to start there.
     const atEnd = before.trimEnd() === editor?.value.trimEnd()
-    const startLine = atEnd && !fixingLine.current ? 1 : before.split('\n').length
-    fixingLine.current = false
+    const cursorLine = atEnd && !fixingLine.current ? 1 : before.split('\n').length
+    // Without an editor on screen there is no cursor, only the line that was sent there.
+    const startLine = editor ? cursorLine : (fixingLine.current ?? 1)
+    fixingLine.current = null
     setReading({ script: currentScript(), startLine })
   }
 
@@ -536,7 +538,7 @@ export default function App() {
             onClose={() => setReading(null)}
             onEditLine={(line) => {
               setReading(null)
-              fixingLine.current = true
+              fixingLine.current = line
               showInEditor(line)
             }}
           />

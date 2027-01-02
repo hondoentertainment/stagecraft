@@ -4,6 +4,8 @@ interface Spoken {
   text: string
   voice: string
   pitch: number
+  /** The event being handled when it was asked for. */
+  during?: string
 }
 
 /** Test browsers have no voices, so these stand in and note everything they are asked to say. */
@@ -28,7 +30,7 @@ async function open(page: Page, { voices = ['Daniel', 'Samantha', 'Karen'], msPe
         getVoices: () => voices.map((name, i) => ({ name, voiceURI: name, lang: 'en-US', default: i === 0, localService: true })),
         speak(u: Utterance) {
           if (mute) return
-          spoken.push({ text: u.text, voice: u.voice?.name ?? '', pitch: u.pitch })
+          spoken.push({ text: u.text, voice: u.voice?.name ?? '', pitch: u.pitch, during: window.event?.type })
           timer = window.setTimeout(() => {
             u.onstart?.()
             timer = window.setTimeout(() => {
@@ -76,6 +78,8 @@ test('performs the whole play, each character in their own voice', async ({ page
   ])
   expect(new Set(lines.map((l) => l.voice)).size).toBe(3)
   expect(lines[1].voice).toBe(lines[3].voice)
+  // iPhones stay silent unless the first words are asked for inside the tap.
+  expect(lines[0].during).toBe('click')
 })
 
 test('pausing stops, and playing picks the same line up again', async ({ page }) => {
@@ -131,6 +135,37 @@ test('a line can be fixed and the reading picks up there', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Close' }).click()
   await startReading(page)
   await expect(current(page)).toContainText('ACT I')
+})
+
+test('a fixed line is remembered when the editor is put away', async ({ page }) => {
+  await open(page)
+  const dialog = await startReading(page, SCENE)
+  await dialog.getByText('I waited.').click()
+  await dialog.getByRole('button', { name: 'Edit line' }).click()
+  await expect(page.getByLabel('Raw script editor')).toBeFocused()
+  await page.getByRole('tab', { name: 'Preview', exact: true }).locator('visible=true').first().click()
+  await expect(page.getByLabel('Raw script editor')).toHaveCount(0)
+  await startReading(page)
+  await expect(current(page)).toContainText('I waited.')
+})
+
+test('keeps the screen on again after the page was hidden', async ({ page }) => {
+  await page.addInitScript(() => {
+    const locks = { asked: 0 }
+    const request = async () => {
+      locks.asked++
+      return { release: async () => {} }
+    }
+    Object.assign(window, { locks })
+    Object.defineProperty(navigator, 'wakeLock', { value: { request } })
+  })
+  await open(page, { msPerLine: 60_000 })
+  const dialog = await startReading(page, SCENE)
+  await dialog.getByRole('button', { name: 'Play', exact: true }).click()
+  const asked = () => page.evaluate(() => (window as unknown as { locks: { asked: number } }).locks.asked)
+  await expect.poll(asked).toBe(1)
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect.poll(asked).toBe(2)
 })
 
 test('trying a voice interrupts the reading', async ({ page }) => {
