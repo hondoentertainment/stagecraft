@@ -151,10 +151,16 @@ test('a fixed line is remembered when the editor is put away', async ({ page }) 
 
 test('keeps the screen on again after the page was hidden', async ({ page }) => {
   await page.addInitScript(() => {
-    const locks = { asked: 0 }
+    const locks = { asked: 0, held: 0 }
     const request = async () => {
       locks.asked++
-      return { release: async () => {} }
+      locks.held++
+      let released = false
+      const release = async () => {
+        if (!released) locks.held--
+        released = true
+      }
+      return { release }
     }
     Object.assign(window, { locks })
     Object.defineProperty(navigator, 'wakeLock', { value: { request } })
@@ -166,6 +172,8 @@ test('keeps the screen on again after the page was hidden', async ({ page }) => 
   await expect.poll(asked).toBe(1)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect.poll(asked).toBe(2)
+  await dialog.getByRole('button', { name: 'Pause' }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { locks: { held: number } }).locks.held)).toBe(0)
 })
 
 test('trying a voice interrupts the reading', async ({ page }) => {

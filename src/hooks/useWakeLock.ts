@@ -10,8 +10,10 @@ export function useWakeLock(active: boolean): void {
       if (document.visibilityState !== 'visible') return
       try {
         const sentinel = await navigator.wakeLock.request('screen')
+        // Two requests can overlap, and only the newest lock is kept.
+        void lock?.release()
+        lock = sentinel
         if (ended) void sentinel.release()
-        else lock = sentinel
       } catch {
         // Refused, for example on low battery. The reading goes on without it.
       }
