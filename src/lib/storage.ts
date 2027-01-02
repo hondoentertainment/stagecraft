@@ -112,3 +112,32 @@ export function importBackup(text: string): number | null {
   }
   return write(PROJECTS_KEY, JSON.stringify([...merged.values()])) ? added : null
 }
+
+export interface ReadPreferences {
+  rate: number
+  directions: boolean
+  /** Stop at the user's own lines until they say so, rather than leave a gap. */
+  wait: boolean
+  cuesOnly: boolean
+  /** Voices picked by hand, by character name. They belong to this device, not to the script. */
+  voices: Record<string, string>
+}
+
+const READ_KEY = 'stagecraft-table-read'
+
+export function loadReadPreferences(): ReadPreferences {
+  const stored = (parse(read(READ_KEY)) ?? {}) as Partial<Record<keyof ReadPreferences, unknown>>
+  const flag = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
+  const voices = typeof stored.voices === 'object' && stored.voices ? Object.entries(stored.voices) : []
+  return {
+    rate: typeof stored.rate === 'number' && stored.rate >= 0.5 && stored.rate <= 2 ? stored.rate : 1,
+    directions: flag(stored.directions, true),
+    wait: flag(stored.wait, true),
+    cuesOnly: flag(stored.cuesOnly, false),
+    voices: Object.fromEntries(voices.filter(([, uri]) => typeof uri === 'string')) as Record<string, string>,
+  }
+}
+
+export function saveReadPreferences(preferences: ReadPreferences): void {
+  write(READ_KEY, JSON.stringify(preferences))
+}

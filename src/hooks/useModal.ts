@@ -32,12 +32,15 @@ export function useModal<T extends HTMLElement>(
     const panel = panelRef.current
     if (!panel) return
 
-    const focusable = panel.querySelectorAll<HTMLElement>(FOCUSABLE)
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    first?.focus()
+    panel.querySelector<HTMLElement>(FOCUSABLE)?.focus()
 
     const trap = (e: KeyboardEvent) => {
+      // Looked up each time, since a panel's controls can change while it is open.
+      const focusable = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => !el.matches(':disabled'),
+      )
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
       if (e.key !== 'Tab' || focusable.length === 0) return
 
       if (e.shiftKey) {

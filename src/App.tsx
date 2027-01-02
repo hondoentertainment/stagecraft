@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { ExportMenu } from './components/ExportMenu'
 import { MobileToolsBar } from './components/MobileToolsBar'
 import { Notice, type NoticeMessage } from './components/Notice'
@@ -39,6 +39,8 @@ const SAMPLE_STATE: ScriptState = {
   castMetadata: {},
 }
 
+const TableRead = lazy(() => import('./components/TableRead').then((m) => ({ default: m.TableRead })))
+
 /** Runs an export from its own chunk. May return a note for the user. */
 type Exporter = (script: FormattedScript) => Promise<string | undefined | void>
 
@@ -62,6 +64,7 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !hasCompletedOnboarding() && !isShareLink())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [projectsOpen, setProjectsOpen] = useState(false)
+  const [reading, setReading] = useState<{ script: FormattedScript; startLine: number } | null>(null)
   const [view, setView] = useState<View>('split')
   const [toolTab, setToolTab] = useState<ToolTab>('outline')
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false)
@@ -260,6 +263,19 @@ export default function App() {
     if (textareaRef.current) selectLine(textareaRef.current, lineNumber)
   }
 
+  /** Goes to a line from somewhere that covers or replaces the editor. */
+  const showInEditor = (line: number) => {
+    if (view === 'preview') setView('split')
+    // The editor may only appear with the next render.
+    setTimeout(() => handleLineClick(line), 50)
+  }
+
+  const openTableRead = () => {
+    const editor = textareaRef.current
+    const startLine = editor ? editor.value.slice(0, editor.selectionStart).split('\n').length : 1
+    setReading({ script: currentScript(), startLine })
+  }
+
   const showWarnings = () => {
     setToolTab('outline')
     if (view !== 'split') setView('split')
@@ -347,6 +363,9 @@ export default function App() {
           </div>
         </div>
         <nav aria-label="Project" className="flex justify-around border-t border-zinc-800/60 md:hidden">
+          <button type="button" onClick={openTableRead} className="min-h-[44px] flex-1 text-xs text-amber-400">
+            Table read
+          </button>
           {[...projectActions, { label: 'Print', run: () => window.print() }].map((action) => (
             <button
               key={action.label}
@@ -395,21 +414,31 @@ export default function App() {
 
         {view !== 'editor' && (
           <section aria-label="Preview" className="flex min-h-[50vh] min-w-0 flex-1 flex-col lg:min-h-0">
-            <h2 className="border-b border-zinc-800/60 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Formatted Preview
-              <span className="ml-2 font-normal normal-case text-zinc-400">
-                {script.pageCount} pages · ~{script.estimatedRuntimeMinutes} min
-              </span>
-              {script.warnings.length > 0 && (
-                <button
-                  type="button"
-                  onClick={showWarnings}
-                  className="ml-2 font-normal normal-case text-amber-400 hover:underline"
-                >
-                  {script.warnings.length} warning{script.warnings.length === 1 ? '' : 's'}
-                </button>
-              )}
-            </h2>
+            <div className="flex items-center justify-between gap-3 border-b border-zinc-800/60 px-4 py-1.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Formatted Preview
+                <span className="ml-2 font-normal normal-case text-zinc-400">
+                  {script.pageCount} pages · ~{script.estimatedRuntimeMinutes} min
+                </span>
+                {script.warnings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={showWarnings}
+                    className="ml-2 font-normal normal-case text-amber-400 hover:underline"
+                  >
+                    {script.warnings.length} warning{script.warnings.length === 1 ? '' : 's'}
+                  </button>
+                )}
+              </h2>
+              <button
+                type="button"
+                onClick={openTableRead}
+                title="Hear the play read aloud, or rehearse a part"
+                className="btn-secondary !px-3 !py-1.5 !text-xs"
+              >
+                Table read
+              </button>
+            </div>
 
             <div className="flex min-h-0 flex-1">
               <div className="min-w-0 flex-1 overflow-y-auto bg-zinc-900/50 p-4 sm:p-6" tabIndex={0} role="region" aria-label="Script pages">
@@ -455,9 +484,7 @@ export default function App() {
             {...tools}
             onLineClick={(line) => {
               setMobileToolsOpen(false)
-              setView('split')
-              // The editor may only appear with the next render.
-              setTimeout(() => handleLineClick(line), 50)
+              showInEditor(line)
             }}
           />
         </MobileToolsBar>
@@ -493,6 +520,19 @@ export default function App() {
             if (id === projectId) linkProject(null)
           }}
         />
+      )}
+
+      {reading && (
+        <Suspense>
+          <TableRead
+            {...reading}
+            onClose={() => setReading(null)}
+            onEditLine={(line) => {
+              setReading(null)
+              showInEditor(line)
+            }}
+          />
+        </Suspense>
       )}
 
       <Notice notice={notice} onDismiss={() => setNotice(null)} />
