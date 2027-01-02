@@ -19,6 +19,8 @@ Professional playwright script formatter. Paste a raw script and get industry-st
 - **Page breaks** — Speeches that cross a page get `(MORE)` and `(CONT'D)`; names and headings are never left alone at the foot of a page
 - **Title page** — Configurable title, subtitle, author, contact, and synopsis
 - **Dramatists Guild preset (default)** — Courier 12pt, 1.5" binding margin, parenthetical stage directions, cast page, ALL CAPS lyrics
+- **Table read** — Hear the play performed by your browser's own voices, a different one for each character, with the line being read highlighted. Fix a line and pick up where you were
+- **Rehearsal** — Choose your part and it plays everyone else, hides your lines, waits for you, and prompts when you are stuck
 - **Format presets** — Dramatists Guild, US stage, UK stage, one-act, and musical templates
 - **Type overrides** — Correct parser mistakes from the structure outline; corrections stay with their line as you edit
 - **Import** — `.txt`, `.docx`, `.fountain`, `.fdx`, `.md` with Fountain-aware parsing. Word scripts are read by empty lines, indents and italics. Importing can be undone
@@ -76,12 +78,18 @@ npm run lint      # ESLint
 | Elements → positioned lines and pages | `src/lib/layout.ts` |
 | Everything a view or export needs | `formatScript` in `src/lib/formatter.ts` |
 | Draw the pages | `src/components/ScriptPages.tsx` (screen, print), `src/lib/pdfExport.ts` |
+| What a table read says, and who says it | `src/lib/tableRead.ts`, `src/lib/voices.ts`, `src/lib/speak.ts` |
 | Editable formats | `docxExport.ts`, `fountainExport.ts`, `fdxExport.ts` |
 
 Word paginates its own files, so page breaks there can differ slightly from the PDF.
 
 The PDF uses the built-in Courier font, which covers Western European letters. Other letters
 are swapped for the closest plain one or `?`, with a notice. Print → Save as PDF keeps more of them.
+
+Table read voices come from the browser and device, so they differ between computers.
+On-device voices are used unless there are none; ones marked online send the text to the browser's
+maker to be spoken. Voices are labelled only by name, so matching
+them to a character's gender is a best guess; any of them can be changed under **Voices & options**.
 
 ## Submission Package
 

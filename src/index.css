@@ -100,6 +100,12 @@ body {
   }
 }
 
+/* A whole play is listed here, so lines out of view are not drawn. */
+.table-read-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 5rem;
+}
+
 /* Script pages. 51em is 8.5in at 12pt to the em. */
 .script-pages {
   container-type: inline-size;
