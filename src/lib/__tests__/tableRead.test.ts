@@ -80,10 +80,11 @@ describe('choosing what to perform', () => {
     expect(said({ myPart: 'BEN', cuesOnly: true })).toEqual(['She sits.', 'Two.'])
   })
 
-  it('picks up at the line being edited, and starts over from the end', () => {
+  it('picks up at the line being edited', () => {
     expect(steps[stepAtLine(steps, 9)].spoken).toEqual(['Two.'])
     expect(stepAtLine(steps, 1)).toBe(0)
-    expect(stepAtLine(steps, 999)).toBe(0)
+    expect(stepAtLine(steps, 999)).toBe(steps.length - 1)
+    expect(stepAtLine([], 5)).toBe(0)
   })
 
   it('hints without giving the line away', () => {

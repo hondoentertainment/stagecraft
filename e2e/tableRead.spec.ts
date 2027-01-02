@@ -12,6 +12,7 @@ async function open(page: Page, { voices = ['Daniel', 'Samantha', 'Karen'], msPe
     ({ voices, msPerLine, mute }) => {
       localStorage.setItem('stagecraft-onboarded', '1')
       const spoken: Spoken[] = []
+      const finished: string[] = []
       let timer = 0
       class Utterance {
         text: string
@@ -30,12 +31,15 @@ async function open(page: Page, { voices = ['Daniel', 'Samantha', 'Karen'], msPe
           spoken.push({ text: u.text, voice: u.voice?.name ?? '', pitch: u.pitch })
           timer = window.setTimeout(() => {
             u.onstart?.()
-            timer = window.setTimeout(() => u.onend?.(), msPerLine)
+            timer = window.setTimeout(() => {
+              finished.push(u.text)
+              u.onend?.()
+            }, msPerLine)
           })
         },
         cancel: () => clearTimeout(timer),
       }
-      Object.assign(window, { spoken })
+      Object.assign(window, { spoken, finished })
       Object.defineProperty(window, 'speechSynthesis', { value: engine })
       Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: Utterance })
     },
@@ -115,6 +119,30 @@ test('a line can be fixed and the reading picks up there', async ({ page }) => {
   await expect.poll(selected).toBe('BEN')
   await startReading(page)
   await expect(current(page)).toContainText('I was at the station')
+
+  // The last line too, even with the cursor left at the very end.
+  await dialog.getByText('I know.').click()
+  await dialog.getByRole('button', { name: 'Edit line' }).click()
+  await expect(page.getByLabel('Raw script editor')).toBeFocused()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(' Now.')
+  await startReading(page)
+  await expect(current(page)).toContainText('I know. Now.')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await startReading(page)
+  await expect(current(page)).toContainText('ACT I')
+})
+
+test('trying a voice interrupts the reading', async ({ page }) => {
+  await open(page, { msPerLine: 400 })
+  const dialog = await startReading(page, SCENE)
+  await dialog.getByRole('button', { name: 'Voices & options' }).click()
+  await dialog.getByRole('button', { name: 'Play', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Hear BEN' }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { finished: string[] }).finished)).toEqual([
+    'I was at the station all night.',
+  ])
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 })
 
 test('remembers the voices picked', async ({ page }) => {

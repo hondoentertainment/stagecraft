@@ -177,10 +177,9 @@ export function stepsToPerform(steps: ReadStep[], { directions, myPart, cuesOnly
   )
 }
 
-/** The step to begin at for a line in the editor. Starts over when the line is past the last one. */
+/** The step that a line in the editor belongs to. */
 export function stepAtLine(steps: ReadStep[], lineNumber: number): number {
-  const index = steps.findLastIndex((s) => s.lineNumber <= lineNumber)
-  return index === -1 || index === steps.length - 1 ? 0 : index
+  return Math.max(0, steps.findLastIndex((s) => s.lineNumber <= lineNumber))
 }
 
 export function formatDuration(seconds: number): string {

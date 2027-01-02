@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useModal } from '../hooks/useModal'
 import { useStableHandler } from '../hooks/useStableHandler'
 import { useVoices } from '../hooks/useVoices'
@@ -122,7 +123,8 @@ export function TableRead({ script, startLine, onEditLine, onClose }: TableReadP
     const engine = speechEngine()
     const voice = cast.get(name)
     if (!engine || !voice) return
-    setPlaying(false)
+    // Stops the line being read now, or stopping it later would stop the sample too.
+    flushSync(() => setPlaying(false))
     stopSample.current?.()
     const line = steps.find((s) => s.speaker === (name === NARRATOR ? '' : name) && s.spoken.length)
     stopSample.current = speak(engine, [line?.spoken[0] ?? 'Hello.'], {
